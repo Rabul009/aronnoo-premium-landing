@@ -5,7 +5,8 @@ import {
   ShieldCheck, Truck, RotateCcw, Award, Leaf, Menu, X, Mail, Globe,
   Facebook, Instagram, Youtube, ChevronLeft, ChevronRight,
 } from "lucide-react";
-import heroImg from "@/assets/hero-products.jpg";
+import heroAsset from "@/assets/hero-collage.png.asset.json";
+const heroImg = heroAsset.url;
 import pHandbag from "@/assets/p-handbag.jpg";
 import pWatch from "@/assets/p-watch.jpg";
 import pPerfume from "@/assets/p-perfume.jpg";
