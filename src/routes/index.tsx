@@ -15,7 +15,8 @@ import pVase from "@/assets/p-vase.jpg";
 import pSerum from "@/assets/p-serum.jpg";
 import pLamp from "@/assets/p-lamp.jpg";
 import pBottle from "@/assets/p-bottle.jpg";
-import giftBox from "@/assets/gift-box.jpg";
+import promoBgAsset from "@/assets/promo-bg.png.asset.json";
+const promoBg = promoBgAsset.url;
 
 export const Route = createFileRoute("/")({ component: Index });
 
@@ -261,17 +262,55 @@ function PromoBanner() {
   return (
     <section className="bg-cream pb-16 lg:pb-20">
       <div className="mx-auto max-w-7xl px-4 lg:px-8">
-        <div className="relative overflow-hidden rounded-3xl bg-gradient-to-r from-cocoa-deep via-cocoa to-cocoa-deep p-6 sm:p-10">
-          <div className="grid items-center gap-6 md:grid-cols-[auto_1fr_auto]">
-            <img src={giftBox} alt="Gift box" loading="lazy" className="h-24 w-32 rounded-xl object-cover sm:h-28 sm:w-40" />
-            <div className="min-w-0 text-cream">
-              <div className="text-xs font-medium uppercase tracking-[0.2em] text-gold">Limited Time Offer</div>
-              <div className="mt-2 font-display text-3xl sm:text-4xl">Up to 30% Off Sitewide</div>
-              <div className="mt-1 text-sm text-cream/70">Premium products. Unbeatable prices.</div>
+        <div
+          className="group relative overflow-hidden rounded-3xl bg-cocoa-deep shadow-2xl shadow-cocoa/20 ring-1 ring-gold/20"
+          style={{
+            backgroundImage: `url(${promoBg})`,
+            backgroundSize: "cover",
+            backgroundPosition: "center",
+          }}
+        >
+          {/* Readability overlay — darker on the sides where copy sits, transparent center to let the gift boxes show */}
+          <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(90deg,rgba(30,12,6,0.55)_0%,rgba(30,12,6,0.25)_35%,rgba(30,12,6,0.25)_65%,rgba(30,12,6,0.55)_100%)]" />
+          <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_0%,rgba(20,8,4,0.35)_100%)]" />
+          {/* Golden shimmer sweep on hover */}
+          <div className="pointer-events-none absolute inset-y-0 -left-1/3 w-1/3 -skew-x-12 bg-gradient-to-r from-transparent via-gold/15 to-transparent opacity-0 transition-all duration-1000 group-hover:left-full group-hover:opacity-100" />
+
+          <div className="relative grid items-center gap-8 px-6 py-12 text-center sm:px-12 sm:py-16 md:py-20">
+            <div className="mx-auto max-w-2xl text-cream">
+              <div className="inline-flex items-center gap-2 rounded-full border border-gold/40 bg-cocoa-deep/40 px-4 py-1.5 text-[11px] font-semibold uppercase tracking-[0.3em] text-gold backdrop-blur">
+                <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-gold" />
+                Limited Time Offer
+              </div>
+              <h3 className="mt-5 font-display text-4xl leading-tight text-cream sm:text-5xl md:text-6xl">
+                Up to <span className="italic text-gold">30% Off</span> Sitewide
+              </h3>
+              <p className="mt-3 text-sm text-cream/75 sm:text-base">
+                Premium products. Unbeatable prices. Ends soon — treat yourself or someone special.
+              </p>
+              <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
+                <a
+                  href="#products"
+                  className="group/btn inline-flex items-center gap-2 rounded-full bg-gold px-7 py-3.5 text-sm font-semibold text-cocoa-deep shadow-lg shadow-black/30 transition hover:bg-gold-soft hover:shadow-xl"
+                >
+                  Shop the Sale
+                  <ArrowRight className="h-4 w-4 transition group-hover/btn:translate-x-1" />
+                </a>
+                <a
+                  href="#"
+                  className="inline-flex items-center gap-2 rounded-full border border-cream/30 px-7 py-3.5 text-sm font-semibold text-cream backdrop-blur transition hover:border-gold hover:text-gold"
+                >
+                  View Gift Guide
+                </a>
+              </div>
+              <div className="mt-8 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-[11px] uppercase tracking-widest text-cream/60">
+                <span className="flex items-center gap-1.5"><Leaf className="h-3 w-3 text-gold" /> Free gift wrapping</span>
+                <span className="hidden h-3 w-px bg-cream/20 sm:block" />
+                <span className="flex items-center gap-1.5"><Truck className="h-3 w-3 text-gold" /> Free shipping over $50</span>
+                <span className="hidden h-3 w-px bg-cream/20 sm:block" />
+                <span className="flex items-center gap-1.5"><ShieldCheck className="h-3 w-3 text-gold" /> Secure checkout</span>
+              </div>
             </div>
-            <a href="#" className="inline-flex shrink-0 items-center gap-2 rounded-full bg-gold px-6 py-3 text-sm font-semibold text-cocoa-deep shadow-lg transition hover:bg-gold-soft">
-              Shop the Sale <ArrowRight className="h-4 w-4" />
-            </a>
           </div>
         </div>
       </div>
