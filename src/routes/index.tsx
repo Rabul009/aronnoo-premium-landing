@@ -15,7 +15,8 @@ import pVase from "@/assets/p-vase.jpg";
 import pSerum from "@/assets/p-serum.jpg";
 import pLamp from "@/assets/p-lamp.jpg";
 import pBottle from "@/assets/p-bottle.jpg";
-import giftBox from "@/assets/gift-box.jpg";
+import promoBgAsset from "@/assets/promo-bg.png.asset.json";
+const promoBg = promoBgAsset.url;
 
 export const Route = createFileRoute("/")({ component: Index });
 
