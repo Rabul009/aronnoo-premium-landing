@@ -53,7 +53,7 @@
   --beige: oklch(0.94 0.025 70);
   --gold: oklch(0.72 0.12 70);
   --gold-soft: oklch(0.83 0.08 75);
-  --ink: oklch(0.20 0.03 40);
+  --ink: oklch(0.2 0.03 40);
   --mute: oklch(0.52 0.03 45);
 
   --background: var(--cream);
@@ -78,13 +78,24 @@
 }
 
 @layer base {
-  * { border-color: var(--color-border); }
-  html { font-family: var(--font-sans); }
+  * {
+    border-color: var(--color-border);
+  }
+  html {
+    font-family: var(--font-sans);
+  }
   body {
     background-color: var(--color-background);
     color: var(--color-foreground);
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
   }
-  h1, h2, h3, .font-display { font-family: var(--font-display); letter-spacing: -0.01em; }
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: var(--font-display);
+    letter-spacing: -0.01em;
+  }
 }

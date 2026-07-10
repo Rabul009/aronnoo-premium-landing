@@ -1,0 +1,53 @@
+import { useNavigate } from "@tanstack/react-router";
+import { useAuth } from "../lib/auth";
+import { Loader2 } from "lucide-react";
+
+export function RequireCustomer({ children }: { children: React.ReactNode }) {
+  const { user, loading: authLoading } = useAuth();
+  const navigate = useNavigate();
+
+  if (authLoading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-cream">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <Loader2 className="h-8 w-8 animate-spin text-gold" />
+          <p className="text-sm font-medium text-mute">Checking your session...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-cream px-4 text-center">
+        <div className="mx-auto grid h-16 w-16 place-items-center rounded-full bg-blue-100 text-blue-600 mb-6">
+          <svg
+            className="h-8 w-8"
+            fill="none"
+            viewBox="0 0 24 24"
+            stroke="currentColor"
+            strokeWidth={2}
+          >
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"
+            />
+          </svg>
+        </div>
+        <h1 className="font-display text-3xl font-semibold text-ink mb-2">
+          Authentication Required
+        </h1>
+        <p className="text-mute mb-8">You must be signed in to access this page.</p>
+        <button
+          onClick={() => navigate({ to: "/auth" })}
+          className="rounded-full bg-cocoa-deep px-6 py-3 font-semibold text-cream hover:bg-cocoa transition"
+        >
+          Sign In
+        </button>
+      </div>
+    );
+  }
+
+  return <>{children}</>;
+}

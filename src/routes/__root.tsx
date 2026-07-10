@@ -6,11 +6,19 @@ import {
   useRouter,
   HeadContent,
   Scripts,
+  ScrollRestoration,
 } from "@tanstack/react-router";
 import { useEffect, type ReactNode } from "react";
 
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
+import { AuthProvider } from "../lib/auth";
+import { trackEvent } from "../lib/tracking";
+import { Header } from "../components/Header";
+import { Footer } from "../components/Footer";
+import { MetaPixel } from "../components/MetaPixel";
+import { CustomTracking } from "../components/CustomTracking";
+import { Toaster } from "sonner";
 
 function NotFoundComponent() {
   return (
@@ -78,18 +86,33 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
       { title: "Aronnoo Store — Premium Lifestyle Products, All in One Place" },
-      { name: "description", content: "Aronnoo Store offers curated premium lifestyle products — fashion, beauty, home, tech, and daily essentials. Handpicked for quality, designed for you." },
+      {
+        name: "description",
+        content:
+          "Aronnoo Store offers curated premium lifestyle products — fashion, beauty, home, tech, and daily essentials. Handpicked for quality, designed for you.",
+      },
       { property: "og:title", content: "Aronnoo Store — Premium Lifestyle Products" },
-      { property: "og:description", content: "Discover a world of lifestyle products—from fashion & beauty to home, tech, and daily essentials." },
+      {
+        property: "og:description",
+        content:
+          "Discover a world of lifestyle products—from fashion & beauty to home, tech, and daily essentials.",
+      },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
     ],
     links: [
       { rel: "stylesheet", href: appCss },
-      { rel: "icon", href: "/favicon.ico", type: "image/x-icon" },
+      { rel: "icon", href: "/favicon.ico", sizes: "32x32" },
+      { rel: "icon", href: "/favicon-32x32.png", type: "image/png", sizes: "32x32" },
+      { rel: "icon", href: "/favicon-16x16.png", type: "image/png", sizes: "16x16" },
+      { rel: "apple-touch-icon", href: "/apple-touch-icon.png", sizes: "180x180" },
+      { rel: "manifest", href: "/site.webmanifest" },
       { rel: "preconnect", href: "https://fonts.googleapis.com" },
       { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
-      { rel: "stylesheet", href: "https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" },
+      {
+        rel: "stylesheet",
+        href: "https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap",
+      },
     ],
   }),
   shellComponent: RootShell,
@@ -114,11 +137,46 @@ function RootShell({ children }: { children: ReactNode }) {
 
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
+  const router = useRouter();
+  const isAdminRoute = router.state.location.pathname.startsWith("/admin");
+
+  useEffect(() => {
+    if (!isAdminRoute) {
+      trackEvent({ eventName: "PageView" });
+    }
+  }, [router.state.location.pathname, isAdminRoute]);
 
   return (
     <QueryClientProvider client={queryClient}>
-      {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
-      <Outlet />
+      <AuthProvider>
+        <div className="flex min-h-screen flex-col bg-cream">
+          {!isAdminRoute && <Header />}
+          <main className="flex-1">
+            {/* Meta Pixel Native Support (Legacy settings) */}
+            <MetaPixel />
+
+            {/* Global Custom Scripts Injection */}
+            <CustomTracking />
+
+            <ScrollRestoration />
+            {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
+            <Outlet />
+          </main>
+          {!isAdminRoute && <Footer />}
+        </div>
+        <Toaster
+          position="bottom-right"
+          richColors
+          toastOptions={{
+            style: {
+              background: "var(--color-cream)",
+              color: "var(--color-ink)",
+              border: "1px solid var(--color-border)",
+            },
+            className: "font-sans",
+          }}
+        />
+      </AuthProvider>
     </QueryClientProvider>
   );
 }
