@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState, useMemo } from "react";
+import { createCourierConsignment } from "../../lib/courier.server";
 import { insforge } from "../../lib/insforge";
 import {
   Loader2,
@@ -124,16 +125,35 @@ function AdminOrders() {
 
   async function updateStatus(id: string, newStatus: string) {
     try {
+      let courierUpdate: any = {};
+      const order = orders.find((o) => o.id === id);
+
+      if (newStatus === "processing" && order && !order.tracking_id) {
+        const res = await createCourierConsignment({
+          data: {
+            invoice: order.id,
+            shippingAddress: order.shipping_address || "",
+            codAmount: order.payment_status === "paid" ? 0 : Number(order.total_amount || 0),
+          },
+        });
+        if (res.success) {
+          courierUpdate = { tracking_id: res.tracking_code };
+          alert("Courier consignment created successfully. Tracking Code: " + res.tracking_code);
+        } else {
+          alert("Courier API Error: " + res.error);
+        }
+      }
+
       const { error } = await insforge.database
         .from("orders")
-        .update({ status: newStatus })
+        .update({ status: newStatus, ...courierUpdate })
         .eq("id", id);
       if (error) throw error;
       fetchOrders(true);
 
       // Optimistic update for modal
       if (viewingOrder && viewingOrder.id === id) {
-        setViewingOrder({ ...viewingOrder, status: newStatus });
+        setViewingOrder({ ...viewingOrder, status: newStatus, ...courierUpdate });
       }
     } catch (err) {
       console.error("Failed to update status:", err);
@@ -144,11 +164,42 @@ function AdminOrders() {
   async function updateBulkStatus(newStatus: string) {
     if (selectedOrderIds.length === 0) return;
     try {
-      const { error } = await insforge.database
-        .from("orders")
-        .update({ status: newStatus })
-        .in("id", selectedOrderIds);
-      if (error) throw error;
+      if (newStatus === "processing") {
+        let successCount = 0;
+        let failCount = 0;
+        for (const id of selectedOrderIds) {
+          const order = orders.find((o) => o.id === id);
+          let courierUpdate = {};
+          if (order && !order.tracking_id) {
+            const res = await createCourierConsignment({
+              data: {
+                invoice: order.id,
+                shippingAddress: order.shipping_address || "",
+                codAmount: order.payment_status === "paid" ? 0 : Number(order.total_amount || 0),
+              },
+            });
+            if (res.success) {
+              courierUpdate = { tracking_id: res.tracking_code };
+              successCount++;
+            } else {
+              console.error(`Courier error for ${id}:`, res.error);
+              failCount++;
+            }
+          }
+          await insforge.database
+            .from("orders")
+            .update({ status: newStatus, ...courierUpdate })
+            .eq("id", id);
+        }
+        if (successCount > 0) alert(`Successfully created ${successCount} consignments.`);
+        if (failCount > 0) alert(`Failed to create ${failCount} consignments.`);
+      } else {
+        const { error } = await insforge.database
+          .from("orders")
+          .update({ status: newStatus })
+          .in("id", selectedOrderIds);
+        if (error) throw error;
+      }
       setSelectedOrderIds([]); // clear selection
       fetchOrders(true);
     } catch (err) {
@@ -930,6 +981,16 @@ function AdminOrders() {
                         {viewingOrder.payment_status === "paid" ? "Paid" : "Unpaid"}
                       </span>
                     </div>
+                    {viewingOrder.tracking_id && (
+                      <div className="flex justify-between items-center pb-3 border-b border-slate-200 border-dashed">
+                        <span className="text-slate-500 font-medium flex items-center gap-1">
+                          <Truck className="w-3 h-3" /> Tracking Code
+                        </span>
+                        <span className="font-semibold text-slate-800 bg-white px-2 py-1 border border-slate-200 rounded text-xs select-all">
+                          {viewingOrder.tracking_id}
+                        </span>
+                      </div>
+                    )}
                   </div>
 
                   <div className="bg-white border border-slate-200 rounded-xl p-4 mt-auto">
