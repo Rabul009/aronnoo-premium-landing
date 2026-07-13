@@ -56,7 +56,7 @@ function CheckoutContent() {
   });
 
   const [shippingArea, setShippingArea] = useState<"inside" | "outside">("inside");
-  const [termsAccepted, setTermsAccepted] = useState(false);
+  const [termsAccepted, setTermsAccepted] = useState(true);
 
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState(false);
