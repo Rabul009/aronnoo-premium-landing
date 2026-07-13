@@ -22,7 +22,8 @@ import { insforge } from "../lib/insforge";
 import { useAuth } from "../lib/auth";
 import { useCartStore } from "../store/cartStore";
 import { useWishlistStore } from "../store/wishlistStore";
-import { Product as GlobalProduct } from "../types";
+import { Product } from "../types";
+import { ProductCard } from "../components/ProductCard";
 
 const AddProductForm = lazy(() =>
   import("../components/AddProductForm").then((module) => ({
@@ -505,7 +506,7 @@ function FeaturedCollection({ products }: { products: Product[] }) {
               <motion.button
                 onClick={() => {
                   displayProducts.forEach((p) => {
-                    if (p.id) addItem({ ...p, id: p.id } as GlobalProduct, 1);
+                    if (p.id) addItem({ ...p, id: p.id } as Product, 1);
                   });
                 }}
                 whileHover={{ scale: 1.02 }}
@@ -574,99 +575,6 @@ function Categories() {
   );
 }
 
-interface Product {
-  id?: string;
-  name: string;
-  price: number;
-  rating?: number;
-  reviews?: number;
-  stock?: number;
-  img: string;
-  images?: string[];
-}
-
-function ProductCard({ p }: { p: Product }) {
-  const { user } = useAuth();
-  const { wishlistIds, toggleWishlist } = useWishlistStore();
-  const addItem = useCartStore((state) => state.addItem);
-  const isWished = p.id ? wishlistIds.includes(p.id) : false;
-
-  return (
-    <motion.div
-      variants={fadeUp}
-      className="group relative flex flex-col overflow-hidden rounded-2xl border border-border/60 bg-card p-2.5 sm:p-3 transition-all hover:shadow-xl hover:shadow-cocoa/10 hover:border-gold/30"
-    >
-      <motion.button
-        onClick={() => p.id && toggleWishlist(p.id, user?.id)}
-        whileHover={{ scale: 1.1 }}
-        whileTap={{ scale: 0.9 }}
-        aria-label="Wishlist"
-        className={`absolute right-4 top-4 sm:right-5 sm:top-5 z-10 grid h-7 w-7 sm:h-8 sm:w-8 place-items-center rounded-full bg-cream/90 shadow opacity-100 lg:opacity-0 lg:group-hover:opacity-100 transition-all duration-300 hover:text-cocoa hover:bg-cream translate-x-0 lg:translate-x-4 lg:group-hover:translate-x-0 ${isWished ? "text-gold" : "text-mute"}`}
-      >
-        <Heart className={`h-3.5 w-3.5 sm:h-4 sm:w-4 ${isWished ? "fill-current" : ""}`} />
-      </motion.button>
-      <div className="aspect-square overflow-hidden rounded-xl bg-beige/50 relative">
-        <Link
-          to={p.id ? "/product/$id" : "/shop"}
-          search={p.id ? undefined : {}}
-          params={p.id ? { id: p.id } : {}}
-          className="block w-full h-full"
-        >
-          <img
-            src={p.img || (p.images ? p.images[0] : "")}
-            alt={p.name}
-            loading="lazy"
-            decoding="async"
-            className="h-full w-full object-cover transition duration-700 group-hover:scale-105"
-          />
-        </Link>
-        <div className="absolute inset-x-0 bottom-0 p-2 translate-y-0 lg:translate-y-full lg:group-hover:translate-y-0 transition-transform duration-300">
-          <button
-            onClick={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              if (p.stock === 0) return;
-              if (p.id) addItem({ ...p, id: p.id } as GlobalProduct);
-            }}
-            disabled={p.stock === 0}
-            className={`w-full text-xs font-semibold py-2 rounded-lg flex items-center justify-center gap-1.5 transition active:scale-95 ${
-              p.stock === 0
-                ? "bg-slate-200 text-mute cursor-not-allowed"
-                : "bg-cocoa/90 backdrop-blur text-cream hover:bg-cocoa-deep"
-            }`}
-          >
-            {p.stock === 0 ? (
-              "Out of Stock"
-            ) : (
-              <>
-                <ShoppingCart className="w-3.5 h-3.5" /> Add to Cart
-              </>
-            )}
-          </button>
-        </div>
-      </div>
-      <div className="mt-3 px-1 flex-grow flex flex-col">
-        <Link
-          to={p.id ? "/product/$id" : "/shop"}
-          search={p.id ? undefined : {}}
-          params={p.id ? { id: p.id } : {}}
-        >
-          <h3 className="line-clamp-2 text-sm font-semibold leading-snug text-ink mb-1 group-hover:text-cocoa transition-colors">
-            {p.name}
-          </h3>
-        </Link>
-        <div className="mt-auto">
-          <div className="flex items-center gap-1.5 mb-1.5">
-            <Stars rating={p.rating ?? 5} />
-            <span className="text-[10px] sm:text-xs text-mute">({p.reviews})</span>
-          </div>
-          <div className="text-base font-bold text-cocoa">৳{p.price.toFixed(2)}</div>
-        </div>
-      </div>
-    </motion.div>
-  );
-}
-
 function BestSellers({
   products,
   loading,
@@ -719,7 +627,7 @@ function BestSellers({
                       className="animate-pulse rounded-2xl bg-beige/50 p-3 h-64 border border-border/60"
                     ></motion.div>
                   ))
-                : displayProducts.map((p) => <ProductCard key={p.id || p.name} p={p} />)}
+                : displayProducts.map((p) => <ProductCard key={p.id || p.name} product={p as Product} />)}
             </AnimatePresence>
           </div>
         </motion.div>
