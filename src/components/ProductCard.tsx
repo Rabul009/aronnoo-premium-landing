@@ -13,7 +13,7 @@ export function Stars({ rating }: { rating: number }) {
       {[...Array(5)].map((_, i) => (
         <svg
           key={i}
-          className={`h-3.5 w-3.5 ${i < rating ? "fill-current" : "fill-transparent stroke-current stroke-[1.5]"}`}
+          className={`h-2.5 w-2.5 sm:h-3.5 sm:w-3.5 ${i < rating ? "fill-current" : "fill-transparent stroke-current stroke-[1.5]"}`}
           viewBox="0 0 24 24"
         >
           <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" />
@@ -35,7 +35,7 @@ export function ProductCard({ product }: { product: Product }) {
     product.image_url || (product.images && product.images.length > 0 ? product.images[0] : "");
 
   return (
-    <div className="group relative flex flex-col justify-between overflow-hidden rounded-3xl bg-white transition-all duration-300 hover:shadow-xl hover:shadow-cocoa/5 border border-border/50 hover:border-gold/30">
+    <div className="group relative flex flex-col justify-between overflow-hidden rounded-2xl sm:rounded-3xl bg-white transition-all duration-300 hover:shadow-xl hover:shadow-cocoa/5 border border-border/50 hover:border-gold/30">
       <button
         onClick={(e) => {
           e.preventDefault();
@@ -47,20 +47,20 @@ export function ProductCard({ product }: { product: Product }) {
             toast.success("Added to wishlist");
           }
         }}
-        className="absolute right-4 top-4 z-20 grid h-10 w-10 place-items-center rounded-full bg-white/90 text-mute shadow-sm backdrop-blur transition-all duration-300 hover:scale-110 active:scale-95"
+        className="absolute right-2 top-2 sm:right-4 sm:top-4 z-20 grid h-8 w-8 sm:h-10 sm:w-10 place-items-center rounded-full bg-white/90 text-mute shadow-sm backdrop-blur transition-all duration-300 hover:scale-110 active:scale-95"
         aria-label="Toggle Wishlist"
       >
         <Heart
-          className={`h-4 w-4 transition-colors ${isWished ? "fill-gold text-gold" : "hover:text-cocoa"}`}
+          className={`h-3.5 w-3.5 sm:h-4 sm:w-4 transition-colors ${isWished ? "fill-gold text-gold" : "hover:text-cocoa"}`}
         />
       </button>
 
       {/* Product Image Area */}
-      <div className="relative aspect-[4/5] overflow-hidden bg-cream/30 p-2">
+      <div className="relative aspect-[4/5] overflow-hidden bg-cream/30 p-1 sm:p-2">
         <Link
           to={`/product/$id`}
           params={{ id: product.id }}
-          className="block h-full w-full overflow-hidden rounded-2xl"
+          className="block h-full w-full overflow-hidden rounded-xl sm:rounded-2xl"
         >
           {imageUrl ? (
             <img
@@ -79,7 +79,7 @@ export function ProductCard({ product }: { product: Product }) {
             </div>
           )}
           {product.badge && (
-            <span className="absolute left-4 top-4 z-10 rounded-full bg-gold px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-cocoa-deep shadow-sm">
+            <span className="absolute left-2 top-2 sm:left-4 sm:top-4 z-10 rounded-full bg-gold px-2 py-1 sm:px-3 sm:py-1.5 text-[8px] sm:text-[10px] font-bold uppercase tracking-wider text-cocoa-deep shadow-sm">
               {product.badge}
             </span>
           )}
@@ -90,36 +90,36 @@ export function ProductCard({ product }: { product: Product }) {
       </div>
 
       {/* Product Info */}
-      <div className="p-5 flex flex-col flex-1">
-        <div className="flex items-center justify-between mb-2">
+      <div className="p-3 sm:p-5 flex flex-col flex-1">
+        <div className="flex items-center justify-between mb-1 sm:mb-2">
           <Link
             to={`/product/$id`}
             params={{ id: product.id }}
-            className="text-[10px] font-semibold uppercase tracking-widest text-mute hover:text-gold transition-colors"
+            className="text-[9px] sm:text-[10px] font-semibold uppercase tracking-widest text-mute hover:text-gold transition-colors truncate pr-1"
           >
             {product.category || "Uncategorized"}
           </Link>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             <Stars rating={product.rating || 5} />
-            <span className="text-[10px] text-mute font-medium">({product.reviews || 0})</span>
+            <span className="text-[9px] sm:text-[10px] text-mute font-medium hidden sm:inline-block">({product.reviews || 0})</span>
           </div>
         </div>
 
         <Link
           to={`/product/$id`}
           params={{ id: product.id }}
-          className="mb-2 block font-display text-lg sm:text-xl text-ink hover:text-gold transition-colors line-clamp-2 h-10 sm:h-12"
+          className="mb-1 sm:mb-2 block font-display text-sm sm:text-lg lg:text-xl text-ink hover:text-gold transition-colors line-clamp-2 h-10 sm:h-12 lg:h-14 leading-tight sm:leading-normal"
         >
           {product.name}
         </Link>
 
-        <div className="flex flex-col mt-auto pt-4 gap-4">
-          <div className="flex items-center gap-2 font-semibold">
-            <span className="text-cocoa text-xl tracking-tight">
+        <div className="flex flex-col mt-auto pt-2 sm:pt-4 gap-2 sm:gap-4">
+          <div className="flex items-center gap-1.5 sm:gap-2 font-semibold flex-wrap">
+            <span className="text-cocoa text-base sm:text-xl tracking-tight">
               ৳{Number(product.price).toFixed(2)}
             </span>
             {product.compare_price && (
-              <span className="text-sm text-mute line-through font-medium">
+              <span className="text-xs sm:text-sm text-mute line-through font-medium">
                 ৳{Number(product.compare_price).toFixed(2)}
               </span>
             )}
@@ -149,7 +149,7 @@ export function ProductCard({ product }: { product: Product }) {
               });
             }}
             disabled={product.stock === 0}
-            className={`w-full text-sm font-semibold py-3 rounded-xl flex items-center justify-center gap-2 transition-all duration-300 group/btn ${
+            className={`w-full text-xs sm:text-sm font-semibold py-2 sm:py-3 rounded-lg sm:rounded-xl flex items-center justify-center gap-1.5 sm:gap-2 transition-all duration-300 group/btn ${
               product.stock === 0
                 ? "bg-slate-100 text-mute cursor-not-allowed"
                 : "bg-cream text-cocoa-deep hover:bg-cocoa hover:text-cream active:scale-95 border border-cocoa/20"
@@ -159,7 +159,7 @@ export function ProductCard({ product }: { product: Product }) {
               "Out of Stock"
             ) : (
               <>
-                <ShoppingCart className="w-4 h-4 transition-transform group-hover/btn:-rotate-6" />
+                <ShoppingCart className="w-3.5 h-3.5 sm:w-4 sm:h-4 transition-transform group-hover/btn:-rotate-6 hidden sm:block" />
                 Add to Cart
               </>
             )}

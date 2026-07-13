@@ -273,12 +273,12 @@ function ShopPage() {
   return (
     <div className="bg-cream min-h-screen pb-20">
       {/* Header Banner */}
-      <div className="bg-gradient-to-br from-cocoa-deep to-cocoa text-cream py-20 px-4 text-center relative overflow-hidden">
+      <div className="bg-gradient-to-br from-cocoa-deep to-cocoa text-cream py-12 sm:py-20 px-4 text-center relative overflow-hidden">
         <div className="absolute inset-0 opacity-20 bg-[radial-gradient(circle_at_center,_var(--tw-gradient-stops))] from-gold via-transparent to-transparent" />
-        <h1 className="relative font-display text-4xl sm:text-5xl md:text-6xl tracking-tight z-10">
+        <h1 className="relative font-display text-3xl sm:text-5xl md:text-6xl tracking-tight z-10">
           Shop All
         </h1>
-        <p className="relative mt-4 text-cream/80 max-w-lg mx-auto text-lg z-10 font-light">
+        <p className="relative mt-3 sm:mt-4 text-cream/80 max-w-lg mx-auto text-base sm:text-lg z-10 font-light">
           Explore our curated collection of premium lifestyle products designed for everyday
           elegance.
         </p>
@@ -286,22 +286,22 @@ function ShopPage() {
 
       <div className="mx-auto max-w-7xl px-4 py-12 lg:px-8">
         {/* Search Bar - Top Level */}
-        <div className="mb-10 max-w-2xl mx-auto -mt-20 relative z-20">
+        <div className="mb-6 sm:mb-10 max-w-2xl mx-auto -mt-10 sm:-mt-20 relative z-20">
           <div className="relative">
-            <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-mute h-5 w-5" />
+            <Search className="absolute left-3.5 sm:left-4 top-1/2 -translate-y-1/2 text-mute h-4 w-4 sm:h-5 sm:w-5" />
             <Input
               type="text"
-              placeholder="Search for products, categories..."
+              placeholder="Search products..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-12 pr-12 py-7 rounded-2xl bg-white border-border/30 shadow-lg text-lg focus-visible:ring-gold transition-all duration-300 hover:shadow-xl"
+              className="w-full pl-10 sm:pl-12 pr-10 sm:pr-12 py-5 sm:py-7 rounded-xl sm:rounded-2xl bg-white border-border/30 shadow-lg text-base sm:text-lg focus-visible:ring-gold transition-all duration-300 hover:shadow-xl"
             />
             {searchQuery && (
               <button
                 onClick={() => setSearchQuery("")}
-                className="absolute right-4 top-1/2 -translate-y-1/2 text-mute hover:text-ink p-1.5 rounded-full hover:bg-cream transition"
+                className="absolute right-3.5 sm:right-4 top-1/2 -translate-y-1/2 text-mute hover:text-ink p-1.5 rounded-full hover:bg-cream transition"
               >
-                <X className="h-4 w-4" />
+                <X className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
               </button>
             )}
           </div>
@@ -309,16 +309,16 @@ function ShopPage() {
 
         <div className="flex flex-col lg:flex-row gap-8 lg:gap-12">
           {/* Mobile Filter Sheet */}
-          <div className="lg:hidden flex justify-between items-center bg-white p-4 rounded-2xl border border-border/50 shadow-sm">
-            <span className="font-medium text-ink flex items-center gap-2">
-              <SlidersHorizontal className="w-4 h-4 text-mute" />
-              Refine Selection
+          <div className="lg:hidden flex justify-between items-center bg-white p-3 sm:p-4 rounded-xl sm:rounded-2xl border border-border/50 shadow-sm">
+            <span className="font-medium text-ink flex items-center gap-2 text-sm sm:text-base">
+              <SlidersHorizontal className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-mute" />
+              Refine
             </span>
             <Sheet>
               <SheetTrigger asChild>
-                <button className="flex items-center gap-2 text-sm font-medium text-cocoa-deep bg-gold/10 hover:bg-gold/20 transition-colors px-4 py-2.5 rounded-xl">
-                  <Filter className="h-4 w-4" /> Filters{" "}
-                  {hasActiveFilters && <span className="w-2 h-2 rounded-full bg-gold ml-1"></span>}
+                <button className="flex items-center gap-1.5 sm:gap-2 text-xs sm:text-sm font-medium text-cocoa-deep bg-gold/10 hover:bg-gold/20 transition-colors px-3 sm:px-4 py-2 sm:py-2.5 rounded-lg sm:rounded-xl">
+                  <Filter className="h-3.5 w-3.5 sm:h-4 sm:w-4" /> Filters{" "}
+                  {hasActiveFilters && <span className="w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full bg-gold ml-0.5 sm:ml-1"></span>}
                 </button>
               </SheetTrigger>
               <SheetContent
@@ -356,23 +356,23 @@ function ShopPage() {
 
           {/* Product Grid */}
           <div className="flex-1">
-            <div className="mb-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="flex items-center flex-wrap gap-2 sm:gap-4">
-                <h2 className="text-2xl font-display text-ink hidden sm:block">
+            <div className="mb-6 sm:mb-8 flex flex-wrap items-center justify-between gap-3 sm:gap-4">
+              <div className="flex items-center gap-2 sm:gap-4">
+                <h2 className="text-xl sm:text-2xl font-display text-ink hidden sm:block">
                   {searchQuery
                     ? "Search Results"
                     : activeCategory === "All"
                       ? "All Products"
                       : activeCategory}
                 </h2>
-                <span className="text-sm font-medium bg-white text-mute px-4 py-1.5 rounded-full border border-border/50 shadow-sm">
+                <span className="text-xs sm:text-sm font-medium bg-white text-mute px-3 sm:px-4 py-1.5 rounded-full border border-border/50 shadow-sm">
                   {products.length} {products.length === 1 ? "Product" : "Products"}
                 </span>
               </div>
 
-              <div className="flex items-center gap-3 self-start sm:self-auto bg-white border border-border/50 rounded-xl p-1.5 shadow-sm">
+              <div className="flex items-center gap-2 sm:gap-3 bg-white border border-border/50 rounded-lg sm:rounded-xl p-1 sm:p-1.5 shadow-sm">
                 <Select value={sortBy} onValueChange={setSortBy}>
-                  <SelectTrigger className="w-[180px] sm:w-[200px] border-none shadow-none focus:ring-0 text-sm font-medium bg-transparent">
+                  <SelectTrigger className="w-[140px] sm:w-[200px] border-none shadow-none focus:ring-0 text-xs sm:text-sm font-medium bg-transparent h-8 sm:h-10">
                     <SelectValue placeholder="Sort by" />
                   </SelectTrigger>
                   <SelectContent className="rounded-xl border-border/50 shadow-lg bg-white">
@@ -394,21 +394,21 @@ function ShopPage() {
             </div>
 
             {loading ? (
-              <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3">
+              <div className="grid grid-cols-2 gap-3 sm:gap-6 lg:grid-cols-3 xl:grid-cols-3">
                 {[...Array(6)].map((_, i) => (
                   <div
                     key={i}
-                    className="aspect-[4/5] rounded-3xl bg-white border border-border/50 shadow-sm animate-pulse p-4 flex flex-col"
+                    className="aspect-[4/5] rounded-2xl sm:rounded-3xl bg-white border border-border/50 shadow-sm animate-pulse p-2 sm:p-4 flex flex-col"
                   >
-                    <div className="flex-1 bg-cream/80 rounded-2xl mb-4" />
-                    <div className="h-4 bg-cream/80 rounded w-2/3 mb-2" />
-                    <div className="h-3 bg-cream/80 rounded w-1/3 mb-4" />
-                    <div className="h-10 bg-cream/80 rounded-xl w-full mt-auto" />
+                    <div className="flex-1 bg-cream/80 rounded-xl sm:rounded-2xl mb-2 sm:mb-4" />
+                    <div className="h-3 sm:h-4 bg-cream/80 rounded w-2/3 mb-1.5 sm:mb-2" />
+                    <div className="h-2 sm:h-3 bg-cream/80 rounded w-1/3 mb-2 sm:mb-4" />
+                    <div className="h-8 sm:h-10 bg-cream/80 rounded-lg sm:rounded-xl w-full mt-auto" />
                   </div>
                 ))}
               </div>
             ) : products.length > 0 ? (
-              <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3">
+              <div className="grid grid-cols-2 gap-3 sm:gap-6 lg:grid-cols-3 xl:grid-cols-3">
                 {products.map((product) => (
                   <ProductCard key={product.id} product={product} />
                 ))}
