@@ -277,7 +277,7 @@ function CheckoutContent() {
     }
     setLoading(true);
 
-    const fullAddress = `Name: ${formData.fullName}\nAddress: ${formData.address}\nPhone: ${formData.phone}\nNote: ${formData.orderNote}`;
+    const fullAddress = `Name: ${formData.fullName}\nPhone: ${formData.phone}\nAddress: ${formData.address}\nNote: ${formData.orderNote}`;
 
     try {
       const res = await createOrder({
@@ -493,7 +493,7 @@ function CheckoutContent() {
               <LoaderIcon className="w-5 h-5 animate-spin" /> Processing...
             </div>
           ) : (
-            `Place Order - ৳${grandTotal.toFixed(0)}`
+            "Place Order"
           )}
         </button>
       </div>
@@ -826,7 +826,7 @@ function CheckoutContent() {
                       <LoaderIcon className="w-5 h-5 animate-spin" /> Processing...
                     </div>
                   ) : (
-                    `Place Order - ৳${grandTotal.toFixed(0)}`
+                    "Place Order"
                   )}
                 </button>
                 <div className="flex items-center justify-center gap-2 mt-4 text-xs font-semibold text-slate-400">
