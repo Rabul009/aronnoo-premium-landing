@@ -250,18 +250,18 @@ function Hero() {
           </motion.p>
           <motion.div
             variants={fadeUp}
-            className="mt-6 sm:mt-8 flex flex-col sm:flex-row items-start sm:items-center flex-wrap gap-3"
+            className="mt-6 sm:mt-8 flex flex-col sm:flex-row items-stretch sm:items-center flex-wrap gap-3 w-full sm:w-auto"
           >
             <Link
               to="/shop"
               search={{ category: undefined, q: undefined }}
-              className="group inline-flex items-center justify-center gap-2 rounded-full bg-cream px-6 py-3.5 sm:py-3 text-sm font-semibold text-cocoa-deep shadow-lg shadow-black/20 transition hover:bg-gold hover:text-cocoa-deep active:scale-95"
+              className="group inline-flex w-full sm:w-auto items-center justify-center gap-2 rounded-full bg-cream px-6 py-3.5 sm:py-3 text-sm font-semibold text-cocoa-deep shadow-lg shadow-black/20 transition hover:bg-gold hover:text-cocoa-deep active:scale-95"
             >
               Shop Now <ArrowRight className="h-4 w-4 transition group-hover:translate-x-1" />
             </Link>
             <Link
               to="/categories"
-              className="inline-flex items-center justify-center gap-2 rounded-full border border-cream/40 px-6 py-3.5 sm:py-3 text-sm font-semibold text-cream transition hover:border-cream hover:bg-cream/10 backdrop-blur-sm active:scale-95"
+              className="inline-flex w-full sm:w-auto items-center justify-center gap-2 rounded-full border border-cream/40 px-6 py-3.5 sm:py-3 text-sm font-semibold text-cream transition hover:border-cream hover:bg-cream/10 backdrop-blur-sm active:scale-95"
             >
               Explore Collection
             </Link>
@@ -431,7 +431,7 @@ function FeaturedCollection({ products }: { products: Product[] }) {
             </div>
 
             {/* Decorative elements */}
-            <div className="absolute top-8 right-8 w-24 h-24 border border-cream/20 rounded-full flex items-center justify-center backdrop-blur-sm animate-[spin_20s_linear_infinite]">
+            <div className="absolute top-8 right-8 w-24 h-24 border border-cream/20 rounded-full items-center justify-center backdrop-blur-sm animate-[spin_20s_linear_infinite] hidden sm:flex">
               <span className="text-[8px] tracking-[0.3em] uppercase text-cream/80 text-center leading-tight rotate-12">
                 Premium
                 <br />
@@ -773,7 +773,17 @@ function Benefits() {
 
 function Testimonials() {
   const [tIdx, setTIdx] = useState(0);
-  const pageSize = 4;
+  const [pageSize, setPageSize] = useState(4);
+
+  useEffect(() => {
+    const updateSize = () => {
+      setPageSize(window.innerWidth < 768 ? 1 : window.innerWidth < 1024 ? 2 : 4);
+    };
+    updateSize();
+    window.addEventListener("resize", updateSize);
+    return () => window.removeEventListener("resize", updateSize);
+  }, []);
+
   const totalPages = Math.ceil(testimonials.length / pageSize);
   const visibleTestimonials = testimonials.slice(tIdx * pageSize, tIdx * pageSize + pageSize);
 
@@ -810,7 +820,7 @@ function Testimonials() {
               </button>
             </motion.div>
           </div>
-          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+          <div className={`grid gap-4 ${pageSize === 1 ? 'grid-cols-1' : pageSize === 2 ? 'grid-cols-2' : 'grid-cols-1 md:grid-cols-2 lg:grid-cols-4'}`}>
             {visibleTestimonials.map((t) => (
               <motion.div
                 variants={fadeUp}

@@ -108,7 +108,7 @@ export function ProductCard({ product }: { product: Product }) {
         <Link
           to={`/product/$id`}
           params={{ id: product.id }}
-          className="mb-1 sm:mb-2 block font-display text-sm sm:text-lg lg:text-xl text-ink hover:text-gold transition-colors line-clamp-2 h-10 sm:h-12 lg:h-14 leading-tight sm:leading-normal"
+          className="mb-1 sm:mb-2 font-display text-sm sm:text-lg lg:text-xl text-ink hover:text-gold transition-colors line-clamp-2 min-h-[40px] sm:min-h-[48px] lg:min-h-[56px] leading-tight sm:leading-normal"
         >
           {product.name}
         </Link>
