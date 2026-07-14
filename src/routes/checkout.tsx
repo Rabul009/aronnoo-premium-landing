@@ -267,15 +267,17 @@ function CheckoutContent() {
     submittingRef.current = true;
     if (items.length === 0 || subtotal <= 0) {
       toast.error("Your cart is empty or invalid.");
+      submittingRef.current = false;
       return;
     }
     if (!termsAccepted) {
       toast.error("Please agree to the Terms & Conditions.");
+      submittingRef.current = false;
       return;
     }
     setLoading(true);
 
-    const fullAddress = `${formData.fullName}\n${formData.address}\nPhone: ${formData.phone}\nNote: ${formData.orderNote}`;
+    const fullAddress = `Name: ${formData.fullName}\nAddress: ${formData.address}\nPhone: ${formData.phone}\nNote: ${formData.orderNote}`;
 
     try {
       const res = await createOrder({
