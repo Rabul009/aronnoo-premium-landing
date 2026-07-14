@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState, useMemo } from "react";
 import { createCourierConsignment } from "../../lib/courier.server";
 import { insforge } from "../../lib/insforge";
+import { toast } from "sonner";
 import {
   Loader2,
   Search,
@@ -124,26 +125,54 @@ function AdminOrders() {
   }
 
   async function updateStatus(id: string, newStatus: string) {
+    const originalOrders = [...orders];
+    const originalViewingOrder = viewingOrder ? { ...viewingOrder } : null;
+
+    // Optimistic UI state update
+    setOrders((prev) =>
+      prev.map((o) => (o.id === id ? { ...o, status: newStatus } : o))
+    );
+    if (viewingOrder && viewingOrder.id === id) {
+      setViewingOrder((prev) => (prev ? { ...prev, status: newStatus } : null));
+    }
+
     try {
       let courierUpdate: any = {};
-      const order = orders.find((o) => o.id === id);
+      const order = originalOrders.find((o) => o.id === id);
 
-      if (newStatus === "processing" && order && !order.tracking_id) {
-        const res = await createCourierConsignment({
-          data: {
-            invoice: order.id,
-            shippingAddress: order.shipping_address || "",
-            codAmount: order.payment_status === "paid" ? 0 : Number(order.total_amount || 0),
-          },
-        });
-        if (res.success) {
+      // If shipping, MUST create courier consignment first
+      if (newStatus === "shipped" && order && !order.tracking_id) {
+        let res: any;
+        try {
+          res = await createCourierConsignment({
+            data: {
+              invoice: order.id,
+              shippingAddress: order.shipping_address || "",
+              codAmount: order.payment_status === "paid" ? 0 : Number(order.total_amount || 0),
+            },
+          });
+        } catch (courierErr: any) {
+          // Server function itself threw — revert and abort
+          console.error("Courier server function threw:", courierErr);
+          setOrders(originalOrders);
+          setViewingOrder(originalViewingOrder);
+          toast.error("Courier Error: " + (courierErr?.message || "Failed to call courier API. Status NOT changed."));
+          return; // ABORT — do NOT update DB
+        }
+
+        if (res && res.success) {
           courierUpdate = { tracking_id: res.tracking_code };
-          alert("Courier consignment created successfully. Tracking Code: " + res.tracking_code);
+          toast.success("Courier consignment created! Tracking: " + res.tracking_code);
         } else {
-          alert("Courier API Error: " + res.error);
+          // Courier returned failure — revert and abort
+          setOrders(originalOrders);
+          setViewingOrder(originalViewingOrder);
+          toast.error("Courier Error: " + (res?.error || "Failed to create consignment. Status NOT changed."));
+          return; // ABORT — do NOT update DB
         }
       }
 
+      // Only reaches here if courier succeeded or wasn't needed
       const { error } = await insforge.database
         .from("orders")
         .update({ status: newStatus, ...courierUpdate })
@@ -151,60 +180,142 @@ function AdminOrders() {
       if (error) throw error;
       fetchOrders(true);
 
-      // Optimistic update for modal
+      // Post-DB update modal sync
       if (viewingOrder && viewingOrder.id === id) {
-        setViewingOrder({ ...viewingOrder, status: newStatus, ...courierUpdate });
+        setViewingOrder((prev) => (prev ? { ...prev, status: newStatus, ...courierUpdate } : null));
       }
-    } catch (err) {
+      toast.success(`Order status updated to ${newStatus}.`);
+    } catch (err: any) {
       console.error("Failed to update status:", err);
-      alert("Failed to update order status. Please try again.");
+      setOrders(originalOrders);
+      setViewingOrder(originalViewingOrder);
+      toast.error(err?.message || "Failed to update order status. Please try again.");
     }
   }
+
+  // Retry courier for shipped orders that are missing tracking codes
+  async function retryCourier(id: string) {
+    const order = orders.find((o) => o.id === id);
+    if (!order) return;
+    
+    toast.info("Retrying courier consignment...");
+    try {
+      const res = await createCourierConsignment({
+        data: {
+          invoice: order.id,
+          shippingAddress: order.shipping_address || "",
+          codAmount: order.payment_status === "paid" ? 0 : Number(order.total_amount || 0),
+        },
+      });
+
+      if (res.success) {
+        // Update DB with tracking code
+        const { error } = await insforge.database
+          .from("orders")
+          .update({ tracking_id: res.tracking_code })
+          .eq("id", id);
+        if (error) throw error;
+
+        toast.success("Courier consignment created! Tracking: " + res.tracking_code);
+        fetchOrders(true);
+        if (viewingOrder && viewingOrder.id === id) {
+          setViewingOrder((prev) => prev ? { ...prev, tracking_id: res.tracking_code } : null);
+        }
+      } else {
+        toast.error("Courier Error: " + (res.error || "Failed to create consignment."));
+      }
+    } catch (err: any) {
+      console.error("Retry courier failed:", err);
+      toast.error(err?.message || "Failed to retry courier. Please try again.");
+    }
+  }
+
 
   async function updateBulkStatus(newStatus: string) {
     if (selectedOrderIds.length === 0) return;
     try {
-      if (newStatus === "processing") {
+      if (newStatus === "shipped") {
         let successCount = 0;
         let failCount = 0;
+        const failedIds: string[] = [];
+
         for (const id of selectedOrderIds) {
           const order = orders.find((o) => o.id === id);
-          let courierUpdate = {};
-          if (order && !order.tracking_id) {
-            const res = await createCourierConsignment({
-              data: {
-                invoice: order.id,
-                shippingAddress: order.shipping_address || "",
-                codAmount: order.payment_status === "paid" ? 0 : Number(order.total_amount || 0),
-              },
-            });
-            if (res.success) {
-              courierUpdate = { tracking_id: res.tracking_code };
-              successCount++;
-            } else {
-              console.error(`Courier error for ${id}:`, res.error);
-              failCount++;
+          if (!order) {
+            failCount++;
+            failedIds.push(id);
+            continue;
+          }
+
+          let courierUpdate: any = {};
+          let courierSuccess = true;
+          let failureReason = "";
+
+          if (!order.tracking_id) {
+            try {
+              const res = await createCourierConsignment({
+                data: {
+                  invoice: order.id,
+                  shippingAddress: order.shipping_address || "",
+                  codAmount: order.payment_status === "paid" ? 0 : Number(order.total_amount || 0),
+                },
+              });
+              if (res.success) {
+                courierUpdate = { tracking_id: res.tracking_code };
+              } else {
+                courierSuccess = false;
+                failureReason = res.error || "Failed to create consignment";
+              }
+            } catch (err: any) {
+              courierSuccess = false;
+              failureReason = err?.message || "Network error";
             }
           }
-          await insforge.database
-            .from("orders")
-            .update({ status: newStatus, ...courierUpdate })
-            .eq("id", id);
+
+          if (courierSuccess) {
+            try {
+              const { error } = await insforge.database
+                .from("orders")
+                .update({ status: newStatus, ...courierUpdate })
+                .eq("id", id);
+              if (error) throw error;
+              successCount++;
+            } catch (err) {
+              console.error(`Database update failed for order ${id}:`, err);
+              failCount++;
+              failedIds.push(id);
+            }
+          } else {
+            console.error(`Courier error for ${id}:`, failureReason);
+            failCount++;
+            failedIds.push(id);
+          }
         }
-        if (successCount > 0) alert(`Successfully created ${successCount} consignments.`);
-        if (failCount > 0) alert(`Failed to create ${failCount} consignments.`);
+
+        if (successCount > 0 && failCount > 0) {
+          toast.error(`Bulk update: ${successCount} updated successfully, ${failCount} failed.`);
+        } else if (successCount > 0) {
+          toast.success(`Successfully updated ${successCount} orders.`);
+        } else if (failCount > 0) {
+          toast.error(`Failed to update ${failCount} orders.`);
+        }
+
+        setSelectedOrderIds(failedIds);
+        fetchOrders(true);
       } else {
         const { error } = await insforge.database
           .from("orders")
           .update({ status: newStatus })
           .in("id", selectedOrderIds);
         if (error) throw error;
+
+        toast.success(`Successfully updated ${selectedOrderIds.length} orders to ${newStatus}.`);
+        setSelectedOrderIds([]); // clear selection
+        fetchOrders(true);
       }
-      setSelectedOrderIds([]); // clear selection
-      fetchOrders(true);
-    } catch (err) {
+    } catch (err: any) {
       console.error("Failed to update bulk status:", err);
-      alert("Failed to update bulk status. Please try again.");
+      toast.error(err?.message || "Failed to update bulk status. Please try again.");
     }
   }
 
@@ -624,6 +735,16 @@ function AdminOrders() {
                           Accept & Ship
                         </DropdownMenu.Item>
 
+                        {o.status === "shipped" && !o.tracking_id && (
+                          <DropdownMenu.Item
+                            onClick={() => retryCourier(o.id)}
+                            className="flex items-center gap-2.5 px-3 py-2.5 text-sm font-medium text-amber-700 hover:bg-amber-50 hover:text-amber-900 rounded-lg outline-none cursor-pointer"
+                          >
+                            <RotateCw className="w-4 h-4 text-amber-500" />
+                            Retry Courier
+                          </DropdownMenu.Item>
+                        )}
+
                         <DropdownMenu.Separator className="h-px bg-slate-100 my-1" />
 
                         <DropdownMenu.Item
@@ -815,6 +936,16 @@ function AdminOrders() {
                               <Check className="w-4 h-4 text-slate-400" />
                               Accept & Ship
                             </DropdownMenu.Item>
+
+                            {o.status === "shipped" && !o.tracking_id && (
+                              <DropdownMenu.Item
+                                onClick={() => retryCourier(o.id)}
+                                className="flex items-center gap-2.5 px-3 py-2.5 text-sm font-medium text-amber-700 hover:bg-amber-50 hover:text-amber-900 rounded-lg outline-none cursor-pointer"
+                              >
+                                <RotateCw className="w-4 h-4 text-amber-500" />
+                                Retry Courier
+                              </DropdownMenu.Item>
+                            )}
 
                             <DropdownMenu.Separator className="h-px bg-slate-100 my-1" />
 
