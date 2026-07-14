@@ -27,7 +27,7 @@ export const createOrder = createServerFn({ method: "POST" })
     }) => d,
   )
   .handler(async ({ data }) => {
-    const connectionString =
+    let connectionString =
       process.env.DATABASE_URL ||
       process.env.DB_URL ||
       (process.env.VITE_SUPABASE_URL
@@ -36,6 +36,16 @@ export const createOrder = createServerFn({ method: "POST" })
             ":6543/postgres",
           )
         : undefined);
+
+    if (!connectionString) {
+      try {
+        const dotenv = await import("dotenv");
+        dotenv.config();
+        connectionString = process.env.DATABASE_URL || process.env.DB_URL;
+      } catch (e) {
+        // Ignored
+      }
+    }
 
     if (!connectionString) {
       throw new Error("Missing database connection string");
@@ -213,7 +223,7 @@ export const upsertIncompleteOrder = createServerFn({ method: "POST" })
     }) => d,
   )
   .handler(async ({ data }) => {
-    const connectionString =
+    let connectionString =
       process.env.DATABASE_URL ||
       process.env.DB_URL ||
       (process.env.VITE_SUPABASE_URL
@@ -222,6 +232,16 @@ export const upsertIncompleteOrder = createServerFn({ method: "POST" })
             ":6543/postgres",
           )
         : undefined);
+
+    if (!connectionString) {
+      try {
+        const dotenv = await import("dotenv");
+        dotenv.config();
+        connectionString = process.env.DATABASE_URL || process.env.DB_URL;
+      } catch (e) {
+        // Ignored
+      }
+    }
 
     if (!connectionString) {
       throw new Error("Missing database connection string");

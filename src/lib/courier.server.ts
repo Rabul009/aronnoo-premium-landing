@@ -9,8 +9,19 @@ export const createCourierConsignment = createServerFn({ method: "POST" })
     }) => d,
   )
   .handler(async ({ data }) => {
-    const apiKey = process.env.STEADFAST_API_KEY;
-    const secretKey = process.env.STEADFAST_SECRET_KEY;
+    let apiKey = process.env.STEADFAST_API_KEY;
+    let secretKey = process.env.STEADFAST_SECRET_KEY;
+
+    if (!apiKey || !secretKey) {
+      try {
+        const dotenv = await import("dotenv");
+        dotenv.config();
+        apiKey = process.env.STEADFAST_API_KEY;
+        secretKey = process.env.STEADFAST_SECRET_KEY;
+      } catch (e) {
+        // Ignored
+      }
+    }
 
     if (!apiKey || !secretKey) {
       throw new Error("Steadfast Courier API credentials are not configured.");

@@ -1,15 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { getErrorMessage } from "./utils";
 
-const connectionString =
-  process.env.DATABASE_URL ||
-  process.env.DB_URL ||
-  (process.env.VITE_SUPABASE_URL
-    ? process.env.VITE_SUPABASE_URL.replace("https://", "postgres://postgres.").replace(
-        ".supabase.co",
-        ":6543/postgres",
-      )
-    : undefined);
+// Connection string resolution moved inside handlers to support dynamic dotenv fallback
 
 const SECRET_KEY = "meta_capi_secret_key_aronnoo_2026";
 const TOKEN_MASK = "********";
@@ -43,6 +35,26 @@ export const saveMetaSettings = createServerFn({ method: "POST" })
     }) => d,
   )
   .handler(async ({ data: payload }): Promise<{ success: boolean }> => {
+    let connectionString =
+      process.env.DATABASE_URL ||
+      process.env.DB_URL ||
+      (process.env.VITE_SUPABASE_URL
+        ? process.env.VITE_SUPABASE_URL.replace("https://", "postgres://postgres.").replace(
+            ".supabase.co",
+            ":6543/postgres",
+          )
+        : undefined);
+
+    if (!connectionString) {
+      try {
+        const dotenv = await import("dotenv");
+        dotenv.config();
+        connectionString = process.env.DATABASE_URL || process.env.DB_URL;
+      } catch (e) {
+        // Ignored
+      }
+    }
+
     const pg = (await import("pg")).default;
     const { Client } = pg;
     const client = new Client({ connectionString });
@@ -131,6 +143,26 @@ export const sendCapiEvent = createServerFn({ method: "POST" })
     }) => d,
   )
   .handler(async ({ data: payload }) => {
+    let connectionString =
+      process.env.DATABASE_URL ||
+      process.env.DB_URL ||
+      (process.env.VITE_SUPABASE_URL
+        ? process.env.VITE_SUPABASE_URL.replace("https://", "postgres://postgres.").replace(
+            ".supabase.co",
+            ":6543/postgres",
+          )
+        : undefined);
+
+    if (!connectionString) {
+      try {
+        const dotenv = await import("dotenv");
+        dotenv.config();
+        connectionString = process.env.DATABASE_URL || process.env.DB_URL;
+      } catch (e) {
+        // Ignored
+      }
+    }
+
     const pg = (await import("pg")).default;
     const crypto = (await import("crypto")).default;
 

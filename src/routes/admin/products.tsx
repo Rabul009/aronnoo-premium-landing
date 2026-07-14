@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState, useRef } from "react";
 import { insforge } from "../../lib/insforge";
 import { Product } from "../../types";
+import { useAuth } from "../../lib/auth";
 import { getErrorMessage } from "../../lib/utils";
 import {
   Plus,
@@ -27,6 +28,7 @@ let _cachedAdminProducts: Product[] | null = null;
 let _cachedAdminCategories: { name: string }[] | null = null;
 
 function AdminProducts() {
+  const { user } = useAuth();
   const [products, setProducts] = useState<Product[]>(_cachedAdminProducts || []);
   const [loading, setLoading] = useState(!_cachedAdminProducts);
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -142,14 +144,7 @@ function AdminProducts() {
     }
 
     try {
-      const {
-        data: { session },
-      } = await (
-        insforge.auth as unknown as {
-          getSession: () => Promise<{ data: { session: { user: { id: string } } | null } }>;
-        }
-      ).getSession();
-      const finalForm = { ...form, image_url: finalImageUrl, user_id: session?.user?.id };
+      const finalForm = { ...form, image_url: finalImageUrl, user_id: user?.id };
 
       let error;
       if (finalForm.id) {
