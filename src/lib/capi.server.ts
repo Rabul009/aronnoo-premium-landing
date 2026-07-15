@@ -185,7 +185,7 @@ export const sendCapiEvent = createServerFn({ method: "POST" })
           meta_test_event_code,
           meta_debug_logging,
           CASE
-            WHEN meta_capi_token IS NOT NULL THEN encode(pgp_sym_decrypt(meta_capi_token, '${SECRET_KEY}'), 'escape')
+            WHEN meta_capi_token IS NOT NULL THEN pgp_sym_decrypt(meta_capi_token, '${SECRET_KEY}')
             ELSE NULL
           END AS capi_token
         FROM store_settings
