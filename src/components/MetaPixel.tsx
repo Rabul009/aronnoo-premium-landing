@@ -57,7 +57,14 @@ export function MetaPixel() {
           const firstScript = document.getElementsByTagName("script")[0];
           firstScript?.parentNode?.insertBefore(script, firstScript);
 
-          window.fbq("init", data.meta_pixel_id);
+          // Initialize ALL pixel IDs (comma-separated support)
+          const pixelIds = data.meta_pixel_id
+            .split(",")
+            .map((id: string) => id.trim())
+            .filter(Boolean);
+          for (const pid of pixelIds) {
+            window.fbq("init", pid);
+          }
         }
       }
     }

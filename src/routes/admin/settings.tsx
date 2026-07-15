@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useCallback } from "react";
 import { insforge } from "../../lib/insforge";
 import {
   Loader2,
@@ -13,9 +13,16 @@ import {
   CheckCircle2,
   Activity,
   Play,
+  Plus,
+  Trash2,
+  ClipboardPaste,
+  X,
+  Info,
+  Zap,
 } from "lucide-react";
 import { saveMetaSettings, sendCapiEvent } from "../../lib/capi.server";
 import { getErrorMessage } from "../../lib/utils";
+import { toast } from "sonner";
 
 export const Route = createFileRoute("/admin/settings")({
   component: AdminSettings,
@@ -68,19 +75,75 @@ const defaultSettings: StoreSettings = {
 let _cachedAdminSettings: StoreSettings | null = null;
 let _cachedCapiTokenInput: string = "";
 
+// ── Helper: Parse comma-separated pixel IDs into array ──
+function parsePixelIds(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  return raw
+    .split(",")
+    .map((id) => id.trim())
+    .filter(Boolean);
+}
+
+// ── Helper: Extract pixel ID from a full Meta Pixel code snippet ──
+function extractPixelIdFromSnippet(snippet: string): string | null {
+  // Match fbq('init', '1234567890') or fbq('init', "1234567890")
+  const match = snippet.match(/fbq\s*\(\s*['"]init['"]\s*,\s*['"](\d+)['"]\s*\)/);
+  return match ? match[1] : null;
+}
+
+// ── Reusable Toggle Component ──
+function Toggle({
+  checked,
+  onChange,
+  size = "sm",
+}: {
+  checked: boolean;
+  onChange: (val: boolean) => void;
+  size?: "sm" | "lg";
+}) {
+  const dims =
+    size === "lg"
+      ? "w-12 h-6 after:h-5 after:w-5"
+      : "w-10 h-5 after:h-4 after:w-4";
+  return (
+    <div className="relative shrink-0">
+      <input
+        type="checkbox"
+        className="sr-only peer"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+      <div
+        className={`${dims} bg-slate-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:transition-all peer-checked:bg-blue-600 cursor-pointer`}
+      />
+    </div>
+  );
+}
+
 function AdminSettings() {
   const [loading, setLoading] = useState(!_cachedAdminSettings);
   const [saving, setSaving] = useState(false);
-  const [showSuccess, setShowSuccess] = useState(false);
   const [settings, setSettings] = useState<StoreSettings | null>(_cachedAdminSettings);
   const [hasChanges, setHasChanges] = useState(false);
   const [testingConnection, setTestingConnection] = useState(false);
   const [capiTokenInput, setCapiTokenInput] = useState(_cachedCapiTokenInput);
   const [isTokenModified, setIsTokenModified] = useState(false);
 
+  // Multi-pixel state
+  const [pixelIds, setPixelIds] = useState<string[]>([]);
+  const [showPasteModal, setShowPasteModal] = useState(false);
+  const [pasteSnippet, setPasteSnippet] = useState("");
+
   useEffect(() => {
     fetchSettings();
   }, []);
+
+  // Sync pixelIds array from settings
+  useEffect(() => {
+    if (settings?.meta_pixel_id !== undefined) {
+      setPixelIds(parsePixelIds(settings.meta_pixel_id));
+    }
+  }, [settings?.meta_pixel_id]);
 
   async function fetchSettings(isBackground = false) {
     if (!isBackground && !_cachedAdminSettings) setLoading(true);
@@ -104,25 +167,7 @@ function AdminSettings() {
       setCapiTokenInput(tokenInput);
       setIsTokenModified(false);
     } else if (!data) {
-      setSettings({
-        store_name: "",
-        contact_email: "",
-        contact_phone: "",
-        currency: "BDT",
-        maintenance_mode: false,
-        theme: "light",
-        meta_pixel_enabled: false,
-        meta_pixel_id: "",
-        meta_capi_enabled: false,
-        meta_capi_token: "",
-        meta_test_event_code: "",
-        meta_advanced_matching: true,
-        meta_debug_logging: false,
-        tracking_header_code: "",
-        tracking_footer_code: "",
-        tracking_body_code: "",
-        tracking_enabled: false,
-      });
+      setSettings(defaultSettings);
       setCapiTokenInput("");
       setIsTokenModified(true);
     }
@@ -141,31 +186,31 @@ function AdminSettings() {
         },
       })) as { success?: boolean; reason?: string; error?: string };
       if (res && res.success) {
-        alert("Test Connection Successful! Event sent to Meta.");
+        toast.success("Test Connection Successful!", {
+          description: "A PageView event was sent to Meta successfully.",
+        });
       } else {
-        alert(
-          "Test Connection Failed: " +
-            (res && res.reason) +
-            (res && res.error ? " - " + (res && res.error) : ""),
-        );
+        toast.error("Test Connection Failed", {
+          description: (res && res.reason) + (res && res.error ? " — " + res.error : ""),
+        });
       }
     } catch (err: unknown) {
-      alert("Error: " + (err instanceof Error ? err.message : String(err)));
+      toast.error("Connection Error", {
+        description: err instanceof Error ? err.message : String(err),
+      });
     }
     setTestingConnection(false);
   }
 
-  const handleChange = (field: string, value: string | boolean | number) => {
-    setSettings({ ...settings, [field]: value } as StoreSettings);
+  const handleChange = useCallback((field: string, value: string | boolean | number) => {
+    setSettings((prev) => (prev ? { ...prev, [field]: value } : null));
     setHasChanges(true);
-  };
+  }, []);
 
   const handleCapiTokenChange = (val: string) => {
     let newValue = val;
     if (!isTokenModified) {
-      if (val === TOKEN_MASK) {
-        return;
-      }
+      if (val === TOKEN_MASK) return;
       if (val.startsWith(TOKEN_MASK)) {
         newValue = val.substring(TOKEN_MASK.length);
       } else if (val.endsWith(TOKEN_MASK)) {
@@ -180,6 +225,62 @@ function AdminSettings() {
     setCapiTokenInput(newValue);
     handleChange("meta_capi_token", newValue);
   };
+
+  // ── Multi-Pixel Helpers ──
+  const updatePixelIdsInSettings = useCallback(
+    (ids: string[]) => {
+      setPixelIds(ids);
+      handleChange("meta_pixel_id", ids.join(", "));
+    },
+    [handleChange],
+  );
+
+  const addPixelId = useCallback(
+    (id?: string) => {
+      const newIds = [...pixelIds, id || ""];
+      updatePixelIdsInSettings(newIds);
+    },
+    [pixelIds, updatePixelIdsInSettings],
+  );
+
+  const removePixelId = useCallback(
+    (index: number) => {
+      const newIds = pixelIds.filter((_, i) => i !== index);
+      updatePixelIdsInSettings(newIds);
+    },
+    [pixelIds, updatePixelIdsInSettings],
+  );
+
+  const updatePixelId = useCallback(
+    (index: number, value: string) => {
+      const newIds = [...pixelIds];
+      newIds[index] = value;
+      updatePixelIdsInSettings(newIds);
+    },
+    [pixelIds, updatePixelIdsInSettings],
+  );
+
+  const handlePasteExtract = useCallback(() => {
+    const extracted = extractPixelIdFromSnippet(pasteSnippet);
+    if (extracted) {
+      if (pixelIds.includes(extracted)) {
+        toast.info("Pixel Already Added", {
+          description: `Pixel ID ${extracted} is already in your list.`,
+        });
+      } else {
+        addPixelId(extracted);
+        toast.success("Pixel ID Extracted!", {
+          description: `Added Pixel ID: ${extracted}`,
+        });
+      }
+      setPasteSnippet("");
+      setShowPasteModal(false);
+    } else {
+      toast.error("Could not extract Pixel ID", {
+        description: "Make sure you pasted the full Meta Pixel Code snippet containing fbq('init', '...').",
+      });
+    }
+  }, [pasteSnippet, pixelIds, addPixelId]);
 
   async function handleSave(e?: React.FormEvent) {
     if (e) e.preventDefault();
@@ -196,6 +297,11 @@ function AdminSettings() {
             currency: settings.currency,
             maintenance_mode: settings.maintenance_mode,
             theme: settings.theme,
+            // FIX: Also save tracking code fields
+            tracking_header_code: settings.tracking_header_code || null,
+            tracking_footer_code: settings.tracking_footer_code || null,
+            tracking_body_code: settings.tracking_body_code || null,
+            tracking_enabled: settings.tracking_enabled,
           })
           .eq("id", settings.id);
       } else {
@@ -233,11 +339,14 @@ function AdminSettings() {
       }
 
       setHasChanges(false);
-      setShowSuccess(true);
-      setTimeout(() => setShowSuccess(false), 3000);
+      toast.success("Settings saved successfully!", {
+        description: "All changes have been applied.",
+      });
     } catch (err) {
       console.error("Failed to save settings", err);
-      alert("Failed to save settings. Please try again.");
+      toast.error("Failed to save settings", {
+        description: getErrorMessage(err, "Please try again."),
+      });
     }
     setSaving(false);
   }
@@ -252,6 +361,8 @@ function AdminSettings() {
       </div>
     );
   }
+
+  const configuredPixelCount = pixelIds.filter(Boolean).length;
 
   return (
     <div className="max-w-4xl mx-auto pb-12 relative">
@@ -402,20 +513,18 @@ function AdminSettings() {
                   </div>
                 </div>
               </div>
-              <div className="relative shrink-0 mt-2 sm:mt-0">
-                <input
-                  type="checkbox"
-                  className="sr-only peer"
-                  checked={settings?.maintenance_mode || false}
-                  onChange={(e) => handleChange("maintenance_mode", e.target.checked)}
-                />
-                <div className="w-12 h-6 bg-slate-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-orange-500"></div>
-              </div>
+              <Toggle
+                checked={settings?.maintenance_mode || false}
+                onChange={(val) => handleChange("maintenance_mode", val)}
+                size="lg"
+              />
             </label>
           </div>
         </section>
 
-        {/* Meta Pixel & Marketing Tracking Card */}
+        {/* ════════════════════════════════════════════════════════════════════
+            META PIXEL & MARKETING TRACKING CARD
+            ════════════════════════════════════════════════════════════════════ */}
         <section className="bg-white rounded-3xl shadow-sm border border-border/50 overflow-hidden">
           <div className="p-6 border-b border-border/50 bg-slate-50/50 flex items-center justify-between gap-3">
             <div className="flex items-center gap-3">
@@ -434,19 +543,19 @@ function AdminSettings() {
               disabled={
                 testingConnection || (!settings?.meta_capi_enabled && !settings?.meta_pixel_enabled)
               }
-              className="flex items-center gap-2 px-4 py-2 bg-slate-100 text-ink rounded-lg font-medium hover:bg-slate-200 transition-colors disabled:opacity-50 text-sm"
+              className="flex items-center gap-2 px-4 py-2.5 bg-slate-100 text-ink rounded-xl font-medium hover:bg-slate-200 transition-colors disabled:opacity-50 text-sm min-h-[44px]"
             >
               {testingConnection ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
               ) : (
                 <Play className="w-4 h-4" />
               )}
-              Test Connection
+              <span className="hidden sm:inline">Test Connection</span>
             </button>
           </div>
 
           <div className="p-6 sm:p-8 space-y-8">
-            {/* Browser Pixel Settings */}
+            {/* ── Browser Pixel Settings ── */}
             <div className="space-y-6">
               <h3 className="font-semibold text-ink text-sm border-b pb-2">
                 Browser Pixel Tracking
@@ -455,37 +564,106 @@ function AdminSettings() {
                 <div>
                   <div className="text-sm font-bold text-ink">Enable Meta Pixel</div>
                   <div className="text-xs text-mute mt-1">
-                    Injects base script and tracks standard events (PageView, AddToCart, etc).
+                    Injects base script and tracks standard events (PageView, AddToCart, Purchase,
+                    etc).
                   </div>
                 </div>
-                <div className="relative shrink-0">
-                  <input
-                    type="checkbox"
-                    className="sr-only peer"
-                    checked={settings?.meta_pixel_enabled || false}
-                    onChange={(e) => handleChange("meta_pixel_enabled", e.target.checked)}
-                  />
-                  <div className="w-10 h-5 bg-slate-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
-                </div>
+                <Toggle
+                  checked={settings?.meta_pixel_enabled || false}
+                  onChange={(val) => handleChange("meta_pixel_enabled", val)}
+                />
               </label>
 
               {settings?.meta_pixel_enabled && (
-                <div>
-                  <label className="text-xs font-bold text-mute uppercase tracking-wider mb-2 block">
-                    Meta Pixel IDs (Comma separated for multiple)
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="e.g. 1234567, 8901234"
-                    value={settings?.meta_pixel_id || ""}
-                    onChange={(e) => handleChange("meta_pixel_id", e.target.value)}
-                    className="w-full rounded-xl border border-border px-4 py-3 text-sm focus:border-blue-500 focus:ring-4 focus:ring-blue-100 outline-none transition-all font-medium text-ink bg-white shadow-sm"
-                  />
+                <div className="space-y-4">
+                  {/* Status Bar */}
+                  <div
+                    className={`flex items-center gap-3 p-3 rounded-xl border text-sm ${
+                      configuredPixelCount > 0
+                        ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                        : "bg-amber-50 border-amber-200 text-amber-800"
+                    }`}
+                  >
+                    {configuredPixelCount > 0 ? (
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <Info className="w-4 h-4 shrink-0" />
+                    )}
+                    <span className="font-medium">
+                      {configuredPixelCount > 0
+                        ? `${configuredPixelCount} Pixel${configuredPixelCount > 1 ? "s" : ""} configured — all events will fire to ${configuredPixelCount > 1 ? "each pixel" : "this pixel"}.`
+                        : "No pixels configured yet. Add a Pixel ID below to start tracking."}
+                    </span>
+                  </div>
+
+                  {/* Pixel IDs List */}
+                  <div>
+                    <label className="text-xs font-bold text-mute uppercase tracking-wider mb-3 block">
+                      Meta Pixel IDs
+                    </label>
+                    <div className="space-y-3">
+                      {pixelIds.map((pid, idx) => (
+                        <div key={idx} className="flex items-center gap-2">
+                          <div className="flex-1 relative">
+                            <div className="absolute left-4 top-1/2 -translate-y-1/2 text-xs font-mono text-mute font-bold">
+                              #{idx + 1}
+                            </div>
+                            <input
+                              type="text"
+                              placeholder="e.g. 1830475385026030"
+                              value={pid}
+                              onChange={(e) => {
+                                // Only allow digits
+                                const val = e.target.value.replace(/\D/g, "");
+                                updatePixelId(idx, val);
+                              }}
+                              className="w-full rounded-xl border border-border pl-12 pr-4 py-3 text-sm font-mono focus:border-blue-500 focus:ring-4 focus:ring-blue-100 outline-none transition-all text-ink bg-white shadow-sm"
+                            />
+                          </div>
+                          <button
+                            onClick={() => removePixelId(idx)}
+                            className="h-11 w-11 flex items-center justify-center rounded-xl border border-red-200 text-red-400 hover:bg-red-50 hover:text-red-600 transition-colors shrink-0"
+                            aria-label={`Remove Pixel #${idx + 1}`}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      ))}
+
+                      {/* Action Buttons */}
+                      <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                        <button
+                          onClick={() => addPixelId()}
+                          className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-dashed border-blue-300 text-blue-600 text-sm font-medium hover:bg-blue-50 transition-colors min-h-[44px] w-full sm:w-auto"
+                        >
+                          <Plus className="w-4 h-4" />
+                          Add Pixel ID
+                        </button>
+                        <button
+                          onClick={() => setShowPasteModal(true)}
+                          className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-dashed border-violet-300 text-violet-600 text-sm font-medium hover:bg-violet-50 transition-colors min-h-[44px] w-full sm:w-auto"
+                        >
+                          <ClipboardPaste className="w-4 h-4" />
+                          Paste Pixel Code
+                        </button>
+                      </div>
+                    </div>
+
+                    <p className="text-xs text-mute mt-3 flex items-start gap-1.5">
+                      <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      <span>
+                        Find your Pixel ID in{" "}
+                        <span className="font-semibold">Meta Events Manager → Data Sources → Your Pixel → Settings</span>.
+                        It's a 15-16 digit number. All standard events (PageView, AddToCart,
+                        Purchase, etc.) will automatically fire to every pixel listed here.
+                      </span>
+                    </p>
+                  </div>
                 </div>
               )}
             </div>
 
-            {/* Conversions API Settings */}
+            {/* ── Conversions API Settings ── */}
             <div className="space-y-6 pt-6 border-t border-border/50">
               <h3 className="font-semibold text-ink text-sm border-b pb-2">
                 Conversions API (Server-Side)
@@ -494,37 +672,33 @@ function AdminSettings() {
                 <div>
                   <div className="text-sm font-bold text-ink">Enable Conversions API</div>
                   <div className="text-xs text-mute mt-1">
-                    Sends deduplicated server-side events directly to Meta Graph API for bypass
+                    Sends deduplicated server-side events directly to Meta Graph API to bypass
                     ad-blockers.
                   </div>
                 </div>
-                <div className="relative shrink-0">
-                  <input
-                    type="checkbox"
-                    className="sr-only peer"
-                    checked={settings?.meta_capi_enabled || false}
-                    onChange={(e) => handleChange("meta_capi_enabled", e.target.checked)}
-                  />
-                  <div className="w-10 h-5 bg-slate-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
-                </div>
+                <Toggle
+                  checked={settings?.meta_capi_enabled || false}
+                  onChange={(val) => handleChange("meta_capi_enabled", val)}
+                />
               </label>
 
               {settings?.meta_capi_enabled && (
-                <div className="space-y-4">
+                <div className="space-y-5">
                   <div>
                     <label className="text-xs font-bold text-mute uppercase tracking-wider mb-2 block">
-                      CAPI Access Tokens (Comma separated if using multiple pixels with different
-                      tokens)
+                      CAPI Access Token{pixelIds.length > 1 ? "s (comma separated for multiple pixels)" : ""}
                     </label>
                     <input
                       type="password"
-                      placeholder="e.g. EAAB123..., EAAB456..."
+                      placeholder={pixelIds.length > 1 ? "e.g. EAAB123..., EAAB456..." : "e.g. EAAB123..."}
                       value={capiTokenInput}
                       onChange={(e) => handleCapiTokenChange(e.target.value)}
                       className="w-full rounded-xl border border-border px-4 py-3 text-sm focus:border-blue-500 focus:ring-4 focus:ring-blue-100 outline-none transition-all font-medium text-ink bg-white shadow-sm"
                     />
-                    <p className="text-xs text-mute mt-1">
-                      Token is encrypted in the database. Never exposed in frontend source.
+                    <p className="text-xs text-mute mt-1.5 flex items-start gap-1.5">
+                      <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      Token is encrypted in the database via PGP. Never exposed in frontend source.
+                      {pixelIds.length > 1 && " Provide one token per pixel (comma-separated), or a single token if all pixels share the same one."}
                     </p>
                   </div>
 
@@ -539,8 +713,8 @@ function AdminSettings() {
                       onChange={(e) => handleChange("meta_test_event_code", e.target.value)}
                       className="w-full rounded-xl border border-border px-4 py-3 text-sm focus:border-blue-500 focus:ring-4 focus:ring-blue-100 outline-none transition-all font-medium text-ink bg-white shadow-sm"
                     />
-                    <p className="text-xs text-mute mt-1">
-                      Only use for testing. Remove this in production!
+                    <p className="text-xs text-mute mt-1.5">
+                      Only use for testing. Remove this value before going to production!
                     </p>
                   </div>
 
@@ -552,15 +726,10 @@ function AdminSettings() {
                         events.
                       </div>
                     </div>
-                    <div className="relative shrink-0">
-                      <input
-                        type="checkbox"
-                        className="sr-only peer"
-                        checked={settings?.meta_advanced_matching ?? true}
-                        onChange={(e) => handleChange("meta_advanced_matching", e.target.checked)}
-                      />
-                      <div className="w-10 h-5 bg-slate-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
-                    </div>
+                    <Toggle
+                      checked={settings?.meta_advanced_matching ?? true}
+                      onChange={(val) => handleChange("meta_advanced_matching", val)}
+                    />
                   </label>
 
                   <label className="flex items-center justify-between cursor-pointer">
@@ -570,39 +739,66 @@ function AdminSettings() {
                         Log CAPI requests to server console for troubleshooting.
                       </div>
                     </div>
-                    <div className="relative shrink-0">
-                      <input
-                        type="checkbox"
-                        className="sr-only peer"
-                        checked={settings?.meta_debug_logging || false}
-                        onChange={(e) => handleChange("meta_debug_logging", e.target.checked)}
-                      />
-                      <div className="w-10 h-5 bg-slate-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
-                    </div>
+                    <Toggle
+                      checked={settings?.meta_debug_logging || false}
+                      onChange={(val) => handleChange("meta_debug_logging", val)}
+                    />
                   </label>
                 </div>
               )}
             </div>
+
+            {/* ── Tracked Events Summary ── */}
+            {(settings?.meta_pixel_enabled || settings?.meta_capi_enabled) && (
+              <div className="pt-6 border-t border-border/50">
+                <h3 className="font-semibold text-ink text-sm mb-3 flex items-center gap-2">
+                  <Zap className="w-4 h-4 text-gold" />
+                  Auto-Tracked Events
+                </h3>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {[
+                    { name: "PageView", desc: "Every page load" },
+                    { name: "ViewContent", desc: "Product detail page" },
+                    { name: "AddToCart", desc: "Add to cart click" },
+                    { name: "InitiateCheckout", desc: "Checkout page visit" },
+                    { name: "Purchase", desc: "Order placed" },
+                    { name: "Lead", desc: "Contact form submit" },
+                  ].map((evt) => (
+                    <div
+                      key={evt.name}
+                      className="p-2.5 rounded-lg bg-slate-50 border border-border/50 text-center"
+                    >
+                      <div className="text-xs font-bold text-ink">{evt.name}</div>
+                      <div className="text-[10px] text-mute mt-0.5">{evt.desc}</div>
+                    </div>
+                  ))}
+                </div>
+                <p className="text-xs text-mute mt-2">
+                  All events fire to both browser pixel{configuredPixelCount > 1 ? "s" : ""} and
+                  CAPI simultaneously with matching event IDs for automatic deduplication.
+                </p>
+              </div>
+            )}
           </div>
         </section>
-      </div>
 
-      {/* Tracking / Custom CSS JS Section */}
-      <div className="max-w-4xl mx-auto space-y-6 mb-24 mt-12">
-        <section className="bg-white rounded-3xl p-6 sm:p-8 shadow-sm border border-border/50">
-          <div className="flex items-center gap-3 mb-6 pb-6 border-b border-border/50">
-            <div className="h-12 w-12 rounded-2xl bg-slate-100 flex items-center justify-center">
-              <Globe className="h-6 w-6 text-slate-600" />
+        {/* ════════════════════════════════════════════════════════════════════
+            TRACKING / CUSTOM JS SECTION
+            ════════════════════════════════════════════════════════════════════ */}
+        <section className="bg-white rounded-3xl shadow-sm border border-border/50 overflow-hidden">
+          <div className="p-6 border-b border-border/50 bg-slate-50/50 flex items-center gap-3">
+            <div className="h-10 w-10 rounded-xl bg-slate-100 text-slate-600 flex items-center justify-center border border-border/50 shrink-0">
+              <Globe className="h-5 w-5" />
             </div>
             <div>
-              <h2 className="text-xl font-display font-semibold text-ink">Tracking / Custom JS</h2>
+              <h2 className="text-lg font-display font-semibold text-ink">Tracking / Custom JS</h2>
               <p className="text-sm text-mute">
                 Manage tracking scripts globally for your storefront.
               </p>
             </div>
           </div>
 
-          <div className="space-y-8">
+          <div className="p-6 sm:p-8 space-y-8">
             {/* Enable/Disable Toggle */}
             <label className="flex items-center justify-between cursor-pointer p-4 bg-slate-50 rounded-2xl border border-slate-100 hover:bg-slate-100 transition-colors">
               <div>
@@ -611,15 +807,11 @@ function AdminSettings() {
                   When enabled, these scripts will automatically inject into the storefront pages.
                 </div>
               </div>
-              <div className="relative shrink-0">
-                <input
-                  type="checkbox"
-                  className="sr-only peer"
-                  checked={settings?.tracking_enabled || false}
-                  onChange={(e) => handleChange("tracking_enabled", e.target.checked)}
-                />
-                <div className="w-12 h-6 bg-slate-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
-              </div>
+              <Toggle
+                checked={settings?.tracking_enabled || false}
+                onChange={(val) => handleChange("tracking_enabled", val)}
+                size="lg"
+              />
             </label>
 
             {/* Header Code */}
@@ -701,7 +893,7 @@ function AdminSettings() {
           <button
             onClick={() => handleSave()}
             disabled={saving}
-            className="w-full sm:w-auto flex items-center justify-center gap-2 bg-cocoa-deep text-cream px-8 py-3 rounded-xl font-bold hover:bg-cocoa transition-all shadow-md active:scale-95 disabled:opacity-50 disabled:active:scale-100"
+            className="w-full sm:w-auto flex items-center justify-center gap-2 bg-cocoa-deep text-cream px-8 py-3 rounded-xl font-bold hover:bg-cocoa transition-all shadow-md active:scale-95 disabled:opacity-50 disabled:active:scale-100 min-h-[44px]"
           >
             {saving ? <Loader2 className="h-5 w-5 animate-spin" /> : <Save className="h-5 w-5" />}
             {saving ? "Saving..." : "Save Settings"}
@@ -709,13 +901,82 @@ function AdminSettings() {
         </div>
       </div>
 
-      {/* Success Toast Overlay (Simple Implementation) */}
-      {showSuccess && (
-        <div className="fixed top-4 right-4 z-[100] flex items-center gap-3 bg-green-50 border border-green-200 text-green-800 px-6 py-4 rounded-2xl shadow-lg animate-in slide-in-from-top-10 fade-in duration-300">
-          <CheckCircle2 className="w-6 h-6 text-green-500" />
-          <div>
-            <div className="font-bold">Success</div>
-            <div className="text-sm">Settings saved successfully.</div>
+      {/* ════════════════════════════════════════════════════════════════════
+          PASTE PIXEL CODE MODAL
+          ════════════════════════════════════════════════════════════════════ */}
+      {showPasteModal && (
+        <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-lg w-full overflow-hidden">
+            <div className="flex items-center justify-between p-5 border-b border-border/50">
+              <div>
+                <h3 className="text-lg font-display font-semibold text-ink">
+                  Paste Meta Pixel Code
+                </h3>
+                <p className="text-xs text-mute mt-1">
+                  Paste the full snippet from Meta Events Manager. We'll auto-extract the Pixel ID.
+                </p>
+              </div>
+              <button
+                onClick={() => {
+                  setShowPasteModal(false);
+                  setPasteSnippet("");
+                }}
+                className="h-9 w-9 flex items-center justify-center rounded-lg hover:bg-slate-100 transition-colors"
+                aria-label="Close modal"
+              >
+                <X className="w-5 h-5 text-mute" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4">
+              <textarea
+                value={pasteSnippet}
+                onChange={(e) => setPasteSnippet(e.target.value)}
+                placeholder={`<!-- Meta Pixel Code -->\n<script>\n!function(f,b,e,v,n,t,s)...\nfbq('init', '1234567890');\n...\n</script>`}
+                rows={10}
+                className="w-full rounded-xl border border-border p-4 text-xs font-mono focus:border-violet-500 focus:ring-4 focus:ring-violet-100 outline-none transition-all text-ink bg-slate-50 shadow-inner"
+                spellCheck="false"
+                autoFocus
+              />
+              {pasteSnippet && (
+                <div className="text-sm">
+                  {extractPixelIdFromSnippet(pasteSnippet) ? (
+                    <div className="flex items-center gap-2 text-emerald-700 bg-emerald-50 p-3 rounded-lg border border-emerald-200">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>
+                        Detected Pixel ID:{" "}
+                        <span className="font-mono font-bold">
+                          {extractPixelIdFromSnippet(pasteSnippet)}
+                        </span>
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-2 text-amber-700 bg-amber-50 p-3 rounded-lg border border-amber-200">
+                      <Info className="w-4 h-4 shrink-0" />
+                      <span>No Pixel ID found yet. Make sure the code contains fbq('init', '...')</span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+            <div className="flex items-center justify-end gap-3 p-5 border-t border-border/50 bg-slate-50/50">
+              <button
+                onClick={() => {
+                  setShowPasteModal(false);
+                  setPasteSnippet("");
+                }}
+                className="px-5 py-2.5 rounded-xl border border-border text-sm font-medium text-mute hover:bg-slate-100 transition-colors min-h-[44px]"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handlePasteExtract}
+                disabled={!pasteSnippet || !extractPixelIdFromSnippet(pasteSnippet)}
+                className="px-5 py-2.5 rounded-xl bg-blue-600 text-white text-sm font-bold hover:bg-blue-700 transition-colors disabled:opacity-50 min-h-[44px] flex items-center gap-2"
+              >
+                <Plus className="w-4 h-4" />
+                Add This Pixel
+              </button>
+            </div>
           </div>
         </div>
       )}
