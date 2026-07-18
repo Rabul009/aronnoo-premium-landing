@@ -1,9 +1,7 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
-import { insforge } from "../lib/insforge";
-import { ProductCard } from "../components/ProductCard";
-import { Product } from "../types";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { useEffect, useRef, useState } from "react";
 import { Filter, Search, SlidersHorizontal, X } from "lucide-react";
+import { ProductCard } from "../components/ProductCard";
 import { Input } from "../components/ui/input";
 import {
   Select,
@@ -13,318 +11,279 @@ import {
   SelectValue,
 } from "../components/ui/select";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "../components/ui/sheet";
+import {
+  listCatalogCategories,
+  listProducts,
+  type CatalogSort,
+} from "../lib/catalog.server";
 import { trackEvent } from "../lib/tracking";
+import type { Product } from "../types";
+
+const PAGE_SIZE = 24;
+const SORTS: CatalogSort[] = ["featured", "newest", "price-asc", "price-desc"];
+
+function optionalSearchText(value: unknown) {
+  return typeof value === "string" && value.trim() ? value.trim().slice(0, 100) : undefined;
+}
+
+function optionalPrice(value: unknown) {
+  const number = Number(value);
+  return value !== undefined && value !== "" && Number.isFinite(number) && number >= 0
+    ? number
+    : undefined;
+}
 
 export const Route = createFileRoute("/shop")({
   validateSearch: (search) => ({
-    category: typeof search.category === "string" ? search.category : undefined,
-    q: typeof search.q === "string" ? search.q : undefined,
+    category: optionalSearchText(search.category),
+    q: optionalSearchText(search.q),
+    minPrice: optionalPrice(search.minPrice),
+    maxPrice: optionalPrice(search.maxPrice),
+    sort: SORTS.includes(search.sort as CatalogSort) ? (search.sort as CatalogSort) : "featured",
+    page: Math.max(1, Math.floor(Number(search.page) || 1)),
   }),
   head: () => ({
     meta: [
-      { title: "Shop Premium Collection | Aronnoo Store" },
+      { title: "Shop | Aronnoo Store" },
       {
         name: "description",
-        content:
-          "Explore the full collection of Aronnoo Store's premium lifestyle products. Filter by category, price, and find your next favorite item.",
+        content: "Browse active products by category, price, and newest arrival.",
       },
-      { property: "og:title", content: "Shop Premium Collection | Aronnoo Store" },
+      { property: "og:title", content: "Shop | Aronnoo Store" },
       {
         property: "og:description",
-        content: "Explore the full collection of Aronnoo Store's premium lifestyle products.",
+        content: "Browse the current Aronnoo Store catalog.",
       },
     ],
   }),
   component: ShopPage,
 });
 
-// ── PERFORMANCE: Global caches for instant navigation ──
-let _cachedCategories: { name: string }[] | null = null;
-let _cachedProducts: Product[] | null = null;
-let _cachedProductQueryStr: string = "";
-
 function ShopPage() {
-  const routeSearch = Route.useSearch();
+  const search = Route.useSearch();
+  const navigate = useNavigate({ from: "/shop" });
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<{ name: string }[]>([]);
   const [loading, setLoading] = useState(true);
-  const [activeCategory, setActiveCategory] = useState(routeSearch.category || "All");
-  const [searchQuery, setSearchQuery] = useState(routeSearch.q || "");
-  const [sortBy, setSortBy] = useState("featured");
+  const [error, setError] = useState<string | null>(null);
+  const [retryKey, setRetryKey] = useState(0);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
+  const [searchDraft, setSearchDraft] = useState(search.q || "");
+  const [minPriceDraft, setMinPriceDraft] = useState(
+    search.minPrice === undefined ? "" : String(search.minPrice),
+  );
+  const [maxPriceDraft, setMaxPriceDraft] = useState(
+    search.maxPrice === undefined ? "" : String(search.maxPrice),
+  );
+  const requestId = useRef(0);
+  const lastTrackedSearch = useRef<string | null>(null);
 
-  // Price range state
-  const [minPrice, setMinPrice] = useState<string>("");
-  const [maxPrice, setMaxPrice] = useState<string>("");
+  const updateSearch = (
+    updates: Partial<typeof search>,
+    options: { replace?: boolean } = {},
+  ) =>
+    navigate({
+      search: { ...search, ...updates },
+      replace: options.replace,
+    });
 
-  // ── PERFORMANCE: Cache categories globally ──
   useEffect(() => {
-    if (_cachedCategories) {
-      setCategories(_cachedCategories);
-      return;
-    }
-    async function fetchCategories() {
-      const { data } = await insforge.database
-        .from("categories")
-        .select("name")
-        .eq("is_active", true)
-        .order("name");
-      if (data) {
-        _cachedCategories = data;
-        setCategories(data);
-      }
-    }
-    fetchCategories();
+    let active = true;
+    void listCatalogCategories().then((result) => {
+      if (active && result.success) setCategories(result.categories);
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
-    setActiveCategory(routeSearch.category || "All");
-    setSearchQuery(routeSearch.q || "");
-  }, [routeSearch.category, routeSearch.q]);
+    setSearchDraft(search.q || "");
+    setMinPriceDraft(search.minPrice === undefined ? "" : String(search.minPrice));
+    setMaxPriceDraft(search.maxPrice === undefined ? "" : String(search.maxPrice));
+  }, [search.q, search.minPrice, search.maxPrice]);
 
   useEffect(() => {
-    async function fetchProducts(isBackground = false) {
-      // Create a unique cache key for current filter state
-      const queryStr = `${activeCategory}-${searchQuery}-${minPrice}-${maxPrice}-${sortBy}`;
+    const timer = window.setTimeout(() => {
+      const q = optionalSearchText(searchDraft);
+      const minPrice = optionalPrice(minPriceDraft);
+      const maxPrice = optionalPrice(maxPriceDraft);
+      if (q !== search.q || minPrice !== search.minPrice || maxPrice !== search.maxPrice) {
+        void updateSearch({ q, minPrice, maxPrice, page: 1 }, { replace: true });
+      }
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [searchDraft, minPriceDraft, maxPriceDraft, search]);
 
-      // If we have cached products for exactly this filter state, show them instantly
-      if (!isBackground && _cachedProducts && _cachedProductQueryStr === queryStr) {
-        setProducts(_cachedProducts);
+  useEffect(() => {
+    const currentRequest = ++requestId.current;
+    setLoading(true);
+    setError(null);
+    void listProducts({
+      data: {
+        q: search.q,
+        category: search.category,
+        minPrice: search.minPrice,
+        maxPrice: search.maxPrice,
+        sort: search.sort,
+        page: search.page,
+        pageSize: PAGE_SIZE,
+      },
+    }).then((result) => {
+      if (currentRequest !== requestId.current) return;
+      if (!result.success) {
+        setProducts([]);
+        setError(result.error);
         setLoading(false);
-        // We still let the background fetch run to get fresh data
-      } else if (!isBackground) {
-        setLoading(true);
+        return;
       }
-
-      try {
-        let query = insforge.database
-          .from("products")
-          .select(
-            "id,name,price,compare_price,category,image_url,images,badge,stock,is_active,created_at",
-          )
-          .neq("is_active", false);
-
-        if (activeCategory !== "All") {
-          query = query.ilike("category", `%${activeCategory}%`);
-        }
-
-        if (searchQuery) {
-          query = query.ilike("name", `%${searchQuery}%`);
-        }
-
-        // Validate & normalize price range: swap if min > max
-        let effectiveMin = minPrice;
-        let effectiveMax = maxPrice;
-        if (
-          effectiveMin && !isNaN(Number(effectiveMin)) &&
-          effectiveMax && !isNaN(Number(effectiveMax)) &&
-          Number(effectiveMin) > Number(effectiveMax)
-        ) {
-          effectiveMin = maxPrice;
-          effectiveMax = minPrice;
-        }
-
-        if (effectiveMin && !isNaN(Number(effectiveMin))) {
-          query = query.gte("price", Number(effectiveMin));
-        }
-
-        if (effectiveMax && !isNaN(Number(effectiveMax))) {
-          query = query.lte("price", Number(effectiveMax));
-        }
-
-        if (sortBy === "price-asc") {
-          query = query.order("price", { ascending: true });
-        } else if (sortBy === "price-desc") {
-          query = query.order("price", { ascending: false });
-        } else {
-          // featured or newest
-          query = query.order("created_at", { ascending: false });
-        }
-
-        const { data, error } = await query;
-
-        if (error) throw error;
-
-        // Cache the result for this specific query state
-        _cachedProducts = data || [];
-        _cachedProductQueryStr = queryStr;
-
-        setProducts(data || []);
-
-        if (searchQuery) {
-          trackEvent({
-            eventName: "Search",
-            payload: {
-              search_string: searchQuery,
-            },
-          });
-        }
-      } catch (err) {
-        console.error("Failed to fetch products", err);
-      } finally {
-        if (!isBackground) setLoading(false);
+      setProducts(result.products);
+      setTotal(result.total);
+      setTotalPages(result.totalPages);
+      setLoading(false);
+      if (search.q && lastTrackedSearch.current !== search.q) {
+        lastTrackedSearch.current = search.q;
+        void trackEvent({ eventName: "Search", payload: { search_string: search.q } });
       }
-    }
-
-    const timer = setTimeout(() => {
-      fetchProducts();
-    }, 300);
-
-    return () => clearTimeout(timer);
-  }, [activeCategory, searchQuery, sortBy, minPrice, maxPrice]);
+      if (result.page > result.totalPages) {
+        void updateSearch({ page: result.totalPages }, { replace: true });
+      }
+    });
+    return () => {
+      requestId.current += 1;
+    };
+  }, [search.q, search.category, search.minPrice, search.maxPrice, search.sort, search.page, retryKey]);
 
   const clearFilters = () => {
-    setActiveCategory("All");
-    setMinPrice("");
-    setMaxPrice("");
-    setSearchQuery("");
+    setSearchDraft("");
+    setMinPriceDraft("");
+    setMaxPriceDraft("");
+    void updateSearch({ category: undefined, q: undefined, minPrice: undefined, maxPrice: undefined, page: 1 });
   };
 
-  const hasActiveFilters =
-    activeCategory !== "All" || minPrice !== "" || maxPrice !== "" || searchQuery !== "";
+  const activeCategory = search.category || "All";
+  const hasActiveFilters = Boolean(
+    search.category || search.q || search.minPrice !== undefined || search.maxPrice !== undefined,
+  );
 
   const filterSidebarContent = (
     <div className="space-y-8">
       <div>
-        <h3 className="font-semibold text-ink mb-4 flex items-center justify-between">
+        <h3 className="mb-4 flex items-center justify-between font-semibold text-ink">
           Categories
-          {activeCategory !== "All" && (
+          {search.category && (
             <button
-              onClick={() => setActiveCategory("All")}
-              className="text-xs text-mute hover:text-gold transition"
+              onClick={() => void updateSearch({ category: undefined, page: 1 })}
+              className="text-xs text-mute transition hover:text-gold"
             >
               Clear
             </button>
           )}
         </h3>
         <ul className="space-y-2">
-          <li>
-            <button
-              onClick={() => setActiveCategory("All")}
-              className={`text-sm transition flex items-center w-full text-left py-2 px-3 rounded-xl ${
-                activeCategory === "All"
-                  ? "bg-gold/10 text-cocoa-deep font-medium"
-                  : "text-mute hover:bg-cream hover:text-ink"
-              }`}
-            >
-              All Categories
-            </button>
-          </li>
-          {categories.map((cat) => (
-            <li key={cat.name}>
+          {[{ name: "All" }, ...categories].map((category) => (
+            <li key={category.name}>
               <button
-                onClick={() => setActiveCategory(cat.name)}
-                className={`text-sm transition flex items-center w-full text-left py-2 px-3 rounded-xl ${
-                  activeCategory === cat.name
-                    ? "bg-gold/10 text-cocoa-deep font-medium"
+                onClick={() =>
+                  void updateSearch({
+                    category: category.name === "All" ? undefined : category.name,
+                    page: 1,
+                  })
+                }
+                className={`flex min-h-11 w-full items-center rounded-xl px-3 text-left text-sm transition ${
+                  activeCategory === category.name
+                    ? "bg-gold/10 font-medium text-cocoa-deep"
                     : "text-mute hover:bg-cream hover:text-ink"
                 }`}
               >
-                {cat.name}
+                {category.name === "All" ? "All Categories" : category.name}
               </button>
             </li>
           ))}
         </ul>
       </div>
-
       <div>
-        <h3 className="font-semibold text-ink mb-4 flex items-center justify-between">
+        <h3 className="mb-4 flex items-center justify-between font-semibold text-ink">
           Price Range
-          {(minPrice || maxPrice) && (
+          {(minPriceDraft || maxPriceDraft) && (
             <button
               onClick={() => {
-                setMinPrice("");
-                setMaxPrice("");
+                setMinPriceDraft("");
+                setMaxPriceDraft("");
               }}
-              className="text-xs text-mute hover:text-gold transition"
+              className="text-xs text-mute transition hover:text-gold"
             >
               Clear
             </button>
           )}
         </h3>
         <div className="flex items-center gap-3 text-sm text-mute">
-          <div className="relative w-full">
-            <span className="absolute left-3 top-1/2 -translate-y-1/2 text-mute">৳</span>
-            <Input
-              type="number"
-              value={minPrice}
-              onChange={(e) => setMinPrice(e.target.value)}
-              min="0"
-              placeholder="Min"
-              className="w-full pl-7 rounded-xl border-border focus-visible:ring-gold"
-            />
-          </div>
-          <span>-</span>
-          <div className="relative w-full">
-            <span className="absolute left-3 top-1/2 -translate-y-1/2 text-mute">৳</span>
-            <Input
-              type="number"
-              value={maxPrice}
-              onChange={(e) => setMaxPrice(e.target.value)}
-              min="0"
-              placeholder="Max"
-              className="w-full pl-7 rounded-xl border-border focus-visible:ring-gold"
-            />
-          </div>
+          <Input
+            type="number"
+            value={minPriceDraft}
+            onChange={(event) => setMinPriceDraft(event.target.value)}
+            min="0"
+            placeholder="Min ৳"
+            className="w-full rounded-xl border-border focus-visible:ring-gold"
+          />
+          <span>–</span>
+          <Input
+            type="number"
+            value={maxPriceDraft}
+            onChange={(event) => setMaxPriceDraft(event.target.value)}
+            min="0"
+            placeholder="Max ৳"
+            className="w-full rounded-xl border-border focus-visible:ring-gold"
+          />
         </div>
       </div>
     </div>
   );
 
   return (
-    <div className="bg-cream min-h-screen pb-20">
-      {/* Header Banner */}
-      <div className="bg-gradient-to-br from-cocoa-deep to-cocoa text-cream py-12 sm:py-20 px-4 text-center relative overflow-hidden">
-        <div className="absolute inset-0 opacity-20 bg-[radial-gradient(circle_at_center,_var(--tw-gradient-stops))] from-gold via-transparent to-transparent" />
-        <h1 className="relative font-display text-3xl sm:text-5xl md:text-6xl tracking-tight z-10">
-          Shop All
-        </h1>
-        <p className="relative mt-3 sm:mt-4 text-cream/80 max-w-lg mx-auto text-base sm:text-lg z-10 font-light">
-          Explore our curated collection of premium lifestyle products designed for everyday
-          elegance.
+    <div className="min-h-screen bg-cream pb-20">
+      <div className="relative overflow-hidden bg-gradient-to-br from-cocoa-deep to-cocoa px-4 py-12 text-center text-cream sm:py-20">
+        <h1 className="relative z-10 font-display text-3xl tracking-tight sm:text-5xl md:text-6xl">Shop</h1>
+        <p className="relative z-10 mx-auto mt-3 max-w-lg text-base font-light text-cream/80 sm:text-lg">
+          Browse products currently available from Aronnoo Store.
         </p>
       </div>
 
-      <div className="mx-auto max-w-7xl px-4 py-12 lg:px-8">
-        {/* Search Bar - Top Level */}
-        <div className="mb-6 sm:mb-10 max-w-2xl mx-auto -mt-10 sm:-mt-20 relative z-20">
-          <div className="relative">
-            <Search className="absolute left-3.5 sm:left-4 top-1/2 -translate-y-1/2 text-mute h-4 w-4 sm:h-5 sm:w-5" />
-            <Input
-              type="text"
-              placeholder="Search products..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-10 sm:pl-12 pr-10 sm:pr-12 py-5 sm:py-7 rounded-xl sm:rounded-2xl bg-white border-border/30 shadow-lg text-base sm:text-lg focus-visible:ring-gold transition-all duration-300 hover:shadow-xl"
-            />
-            {searchQuery && (
-              <button
-                onClick={() => setSearchQuery("")}
-                className="absolute right-3.5 sm:right-4 top-1/2 -translate-y-1/2 text-mute hover:text-ink p-1.5 rounded-full hover:bg-cream transition"
-              >
-                <X className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-              </button>
-            )}
-          </div>
+      <div className="mx-auto max-w-7xl px-4 py-8 sm:py-12 lg:px-8">
+        <div className="relative z-20 mx-auto -mt-10 mb-6 max-w-2xl sm:-mt-20 sm:mb-10">
+          <Search className="absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-mute" />
+          <Input
+            type="search"
+            placeholder="Search products..."
+            value={searchDraft}
+            onChange={(event) => setSearchDraft(event.target.value)}
+            className="w-full rounded-2xl border-border/30 bg-white py-7 pl-12 pr-12 text-base shadow-lg focus-visible:ring-gold sm:text-lg"
+          />
+          {searchDraft && (
+            <button
+              onClick={() => setSearchDraft("")}
+              className="absolute right-3 top-1/2 grid h-10 w-10 -translate-y-1/2 place-items-center rounded-full text-mute hover:bg-cream hover:text-ink"
+              aria-label="Clear search"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
         </div>
 
-        <div className="flex flex-col lg:flex-row gap-8 lg:gap-12">
-          {/* Mobile Filter Sheet */}
-          <div className="lg:hidden flex justify-between items-center bg-white p-3 sm:p-4 rounded-xl sm:rounded-2xl border border-border/50 shadow-sm">
-            <span className="font-medium text-ink flex items-center gap-2 text-sm sm:text-base">
-              <SlidersHorizontal className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-mute" />
-              Refine
+        <div className="flex flex-col gap-8 lg:flex-row lg:gap-12">
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-border/50 bg-white p-3 shadow-sm lg:hidden">
+            <span className="flex items-center gap-2 text-sm font-medium text-ink">
+              <SlidersHorizontal className="h-4 w-4 text-mute" /> Refine
             </span>
             <Sheet>
               <SheetTrigger asChild>
-                <button className="flex items-center gap-1.5 sm:gap-2 text-xs sm:text-sm font-medium text-cocoa-deep bg-gold/10 hover:bg-gold/20 transition-colors px-3 sm:px-4 py-2 sm:py-2.5 rounded-lg sm:rounded-xl">
-                  <Filter className="h-3.5 w-3.5 sm:h-4 sm:w-4" /> Filters{" "}
-                  {hasActiveFilters && <span className="w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full bg-gold ml-0.5 sm:ml-1"></span>}
+                <button className="flex min-h-11 items-center gap-2 rounded-xl bg-gold/10 px-4 text-sm font-medium text-cocoa-deep hover:bg-gold/20">
+                  <Filter className="h-4 w-4" /> Filters
+                  {hasActiveFilters && <span className="h-2 w-2 rounded-full bg-gold" />}
                 </button>
               </SheetTrigger>
-              <SheetContent
-                side="left"
-                className="w-[85vw] max-w-[400px] overflow-y-auto bg-cream border-r-border/50 p-6"
-              >
+              <SheetContent side="left" className="w-[85vw] max-w-[400px] overflow-y-auto bg-cream p-6">
                 <SheetHeader className="mb-8 text-left">
                   <SheetTitle className="font-display text-2xl">Filters</SheetTitle>
                 </SheetHeader>
@@ -333,20 +292,15 @@ function ShopPage() {
             </Sheet>
           </div>
 
-          {/* Desktop Sidebar / Filters */}
-          <aside className="hidden lg:block w-72 shrink-0">
-            <div className="bg-white p-6 rounded-3xl border border-border/50 shadow-sm sticky top-28">
-              <div className="flex items-center justify-between mb-8 pb-4 border-b border-border/50">
-                <h2 className="font-display text-xl flex items-center gap-2 text-ink">
-                  <Filter className="h-5 w-5 text-gold" />
-                  Filters
+          <aside className="hidden w-72 shrink-0 lg:block">
+            <div className="sticky top-28 rounded-3xl border border-border/50 bg-white p-6 shadow-sm">
+              <div className="mb-8 flex items-center justify-between border-b border-border/50 pb-4">
+                <h2 className="flex items-center gap-2 font-display text-xl text-ink">
+                  <Filter className="h-5 w-5 text-gold" /> Filters
                 </h2>
                 {hasActiveFilters && (
-                  <button
-                    onClick={clearFilters}
-                    className="text-xs font-semibold text-mute hover:text-cocoa transition underline underline-offset-4"
-                  >
-                    Reset All
+                  <button onClick={clearFilters} className="text-xs font-semibold text-mute underline hover:text-cocoa">
+                    Reset all
                   </button>
                 )}
               </div>
@@ -354,84 +308,82 @@ function ShopPage() {
             </div>
           </aside>
 
-          {/* Product Grid */}
-          <div className="flex-1">
-            <div className="mb-6 sm:mb-8 flex flex-wrap items-center justify-between gap-3 sm:gap-4">
-              <div className="flex items-center gap-2 sm:gap-4">
-                <h2 className="text-xl sm:text-2xl font-display text-ink hidden sm:block">
-                  {searchQuery
-                    ? "Search Results"
-                    : activeCategory === "All"
-                      ? "All Products"
-                      : activeCategory}
+          <main className="min-w-0 flex-1">
+            <div className="mb-6 flex flex-wrap items-center justify-between gap-3 sm:mb-8">
+              <div>
+                <h2 className="font-display text-xl text-ink sm:text-2xl">
+                  {search.q ? "Search Results" : activeCategory === "All" ? "All Products" : activeCategory}
                 </h2>
-                <span className="text-xs sm:text-sm font-medium bg-white text-mute px-3 sm:px-4 py-1.5 rounded-full border border-border/50 shadow-sm">
-                  {products.length} {products.length === 1 ? "Product" : "Products"}
-                </span>
+                <p className="mt-1 text-sm text-mute">{total} {total === 1 ? "product" : "products"}</p>
               </div>
-
-              <div className="flex items-center gap-2 sm:gap-3 bg-white border border-border/50 rounded-lg sm:rounded-xl p-1 sm:p-1.5 shadow-sm">
-                <Select value={sortBy} onValueChange={setSortBy}>
-                  <SelectTrigger className="w-[140px] sm:w-[200px] border-none shadow-none focus:ring-0 text-xs sm:text-sm font-medium bg-transparent h-8 sm:h-10">
-                    <SelectValue placeholder="Sort by" />
-                  </SelectTrigger>
-                  <SelectContent className="rounded-xl border-border/50 shadow-lg bg-white">
-                    <SelectItem value="featured" className="rounded-lg cursor-pointer">
-                      Featured
-                    </SelectItem>
-                    <SelectItem value="newest" className="rounded-lg cursor-pointer">
-                      Newest Arrivals
-                    </SelectItem>
-                    <SelectItem value="price-asc" className="rounded-lg cursor-pointer">
-                      Price: Low to High
-                    </SelectItem>
-                    <SelectItem value="price-desc" className="rounded-lg cursor-pointer">
-                      Price: High to Low
-                    </SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
+              <Select value={search.sort} onValueChange={(sort) => void updateSearch({ sort: sort as CatalogSort, page: 1 })}>
+                <SelectTrigger className="h-11 w-[180px] rounded-xl bg-white">
+                  <SelectValue placeholder="Sort by" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="featured">Featured</SelectItem>
+                  <SelectItem value="newest">New Arrivals</SelectItem>
+                  <SelectItem value="price-asc">Price: Low to High</SelectItem>
+                  <SelectItem value="price-desc">Price: High to Low</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
 
             {loading ? (
-              <div className="grid grid-cols-2 gap-3 sm:gap-6 lg:grid-cols-3 xl:grid-cols-3">
-                {[...Array(6)].map((_, i) => (
-                  <div
-                    key={i}
-                    className="aspect-[4/5] rounded-2xl sm:rounded-3xl bg-white border border-border/50 shadow-sm animate-pulse p-2 sm:p-4 flex flex-col"
-                  >
-                    <div className="flex-1 bg-cream/80 rounded-xl sm:rounded-2xl mb-2 sm:mb-4" />
-                    <div className="h-3 sm:h-4 bg-cream/80 rounded w-2/3 mb-1.5 sm:mb-2" />
-                    <div className="h-2 sm:h-3 bg-cream/80 rounded w-1/3 mb-2 sm:mb-4" />
-                    <div className="h-8 sm:h-10 bg-cream/80 rounded-lg sm:rounded-xl w-full mt-auto" />
-                  </div>
+              <div className="grid grid-cols-2 gap-3 sm:gap-6 lg:grid-cols-3">
+                {Array.from({ length: 6 }, (_, index) => (
+                  <div key={index} className="aspect-[4/5] animate-pulse rounded-2xl bg-white" />
                 ))}
               </div>
-            ) : products.length > 0 ? (
-              <div className="grid grid-cols-2 gap-3 sm:gap-6 lg:grid-cols-3 xl:grid-cols-3">
-                {products.map((product) => (
-                  <ProductCard key={product.id} product={product} />
-                ))}
-              </div>
-            ) : (
-              <div className="py-24 text-center bg-white rounded-3xl border border-border/50 shadow-sm mt-4">
-                <div className="mx-auto w-24 h-24 mb-6 rounded-full bg-cream flex items-center justify-center">
-                  <Search className="w-10 h-10 text-mute/50" />
-                </div>
-                <h3 className="font-display text-2xl text-ink mb-2">No products found</h3>
-                <p className="text-mute max-w-md mx-auto mb-8">
-                  We couldn't find any products matching your current filters. Try adjusting your
-                  search or clearing your filters.
-                </p>
+            ) : error ? (
+              <div role="alert" className="rounded-3xl border border-red-200 bg-white px-6 py-20 text-center">
+                <h3 className="font-display text-2xl text-ink">The catalog could not be loaded</h3>
+                <p className="mx-auto mt-3 max-w-md text-mute">{error}</p>
                 <button
-                  onClick={clearFilters}
-                  className="inline-flex items-center justify-center bg-cocoa text-cream px-8 py-3 rounded-xl font-medium hover:bg-cocoa-deep transition active:scale-95 shadow-md shadow-cocoa/20"
+                  onClick={() => setRetryKey((value) => value + 1)}
+                  className="mt-6 min-h-11 rounded-xl bg-cocoa px-7 font-medium text-cream hover:bg-cocoa-deep"
                 >
-                  Clear All Filters
+                  Try again
                 </button>
               </div>
+            ) : products.length > 0 ? (
+              <>
+                <div className="grid grid-cols-2 gap-3 sm:gap-6 lg:grid-cols-3">
+                  {products.map((product) => <ProductCard key={product.id} product={product} />)}
+                </div>
+                {totalPages > 1 && (
+                  <nav className="mt-10 flex items-center justify-center gap-3" aria-label="Catalog pages">
+                    <button
+                      disabled={search.page <= 1}
+                      onClick={() => void updateSearch({ page: search.page - 1 })}
+                      className="min-h-11 rounded-xl border border-border bg-white px-5 text-sm font-medium disabled:opacity-40"
+                    >
+                      Previous
+                    </button>
+                    <span className="text-sm text-mute">Page {search.page} of {totalPages}</span>
+                    <button
+                      disabled={search.page >= totalPages}
+                      onClick={() => void updateSearch({ page: search.page + 1 })}
+                      className="min-h-11 rounded-xl border border-border bg-white px-5 text-sm font-medium disabled:opacity-40"
+                    >
+                      Next
+                    </button>
+                  </nav>
+                )}
+              </>
+            ) : (
+              <div className="rounded-3xl border border-border/50 bg-white py-20 text-center shadow-sm">
+                <Search className="mx-auto h-10 w-10 text-mute/50" />
+                <h3 className="mt-5 font-display text-2xl text-ink">No products found</h3>
+                <p className="mx-auto mt-2 max-w-md text-mute">Try adjusting or clearing the current filters.</p>
+                {hasActiveFilters && (
+                  <button onClick={clearFilters} className="mt-6 min-h-11 rounded-xl bg-cocoa px-7 font-medium text-cream">
+                    Clear filters
+                  </button>
+                )}
+              </div>
             )}
-          </div>
+          </main>
         </div>
       </div>
     </div>

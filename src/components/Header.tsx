@@ -17,10 +17,10 @@ function Logo({ light = false }: { light?: boolean }) {
   return (
     <Link
       to="/"
-      className={`font-display leading-none shrink-0 ${light ? "text-cream" : "text-cocoa"}`}
+      className={`font-display tap-target inline-flex flex-col justify-center leading-none shrink-0 ${light ? "text-cream" : "text-cocoa"}`}
     >
-      <div className="text-xl sm:text-2xl tracking-wide">Aronnoo</div>
-      <div className="text-sm sm:text-xl tracking-[0.2em] opacity-90">Store</div>
+      <div className="text-xl sm:text-2xl tracking-normal">Aronnoo</div>
+      <div className="text-sm sm:text-xl tracking-[0.16em] opacity-90">Store</div>
     </Link>
   );
 }
@@ -52,7 +52,7 @@ export function Header() {
             <Link
               key={item.name}
               to={item.path}
-              className="relative flex items-center gap-1 text-sm font-medium transition-colors hover:text-cream [&.active]:text-cream [&.active]:after:absolute [&.active]:after:-bottom-1.5 [&.active]:after:left-0 [&.active]:after:h-px [&.active]:after:w-full [&.active]:after:bg-cream"
+              className="relative flex min-h-11 items-center gap-1 text-sm font-medium transition-colors hover:text-cream focus-visible:rounded-lg [&.active]:text-cream [&.active]:after:absolute [&.active]:after:bottom-1 [&.active]:after:left-0 [&.active]:after:h-px [&.active]:after:w-full [&.active]:after:bg-cream"
             >
               {item.name}
             </Link>
@@ -64,7 +64,7 @@ export function Header() {
               <span className="opacity-80 max-w-[120px] truncate">{user.email}</span>
               <button
                 onClick={signOut}
-                className="transition hover:text-cream border border-cream/30 px-3 py-1.5 rounded-full hover:bg-cream/10"
+                className="min-h-11 transition hover:text-cream border border-cream/30 px-4 rounded-full hover:bg-cream/10"
               >
                 Sign Out
               </button>
@@ -72,7 +72,7 @@ export function Header() {
           ) : (
             <Link
               to="/auth"
-              className="hidden sm:block transition hover:text-cream text-sm font-medium border border-cream/30 px-4 py-1.5 rounded-full hover:bg-cream/10 shrink-0"
+              className="hidden min-h-11 items-center sm:inline-flex transition hover:text-cream text-sm font-medium border border-cream/30 px-4 rounded-full hover:bg-cream/10 shrink-0"
             >
               Sign In
             </Link>
@@ -81,7 +81,7 @@ export function Header() {
           {user?.role === "admin" && (
             <Link
               to="/admin"
-              className="relative p-2 text-gold hover:text-gold/80 transition shrink-0"
+              className="relative grid h-11 w-11 place-items-center text-gold hover:text-gold/80 transition shrink-0"
               aria-label="Admin Panel"
             >
               <Shield className="h-5 w-5" />
@@ -90,7 +90,7 @@ export function Header() {
 
           <Link
             to="/wishlist"
-            className="relative p-2.5 text-cream/80 transition hover:text-cream shrink-0"
+            className="relative grid h-11 w-11 place-items-center text-cream/80 transition hover:text-cream shrink-0"
             aria-label="Wishlist"
           >
             <Heart className="h-5 w-5" />
@@ -103,7 +103,7 @@ export function Header() {
 
           <Link
             to="/cart"
-            className="relative p-2.5 text-cream/80 transition hover:text-cream shrink-0"
+            className="relative grid h-11 w-11 place-items-center text-cream/80 transition hover:text-cream shrink-0"
             aria-label="Cart"
           >
             <ShoppingBag className="h-5 w-5" />
@@ -114,9 +114,11 @@ export function Header() {
             )}
           </Link>
           <button
-            className="p-2 lg:hidden shrink-0"
+            className="grid h-11 w-11 place-items-center rounded-full lg:hidden shrink-0 hover:bg-cream/10 transition"
             onClick={() => setOpen(true)}
             aria-label="Open Menu"
+            aria-expanded={open}
+            aria-controls="mobile-store-menu"
           >
             <Menu className="h-6 w-6" />
           </button>
@@ -132,95 +134,100 @@ export function Header() {
       )}
 
       {/* Mobile Slide-in Menu Panel */}
-      <div
-        className={`fixed inset-y-0 right-0 z-[101] w-[280px] sm:w-[320px] transform bg-cream shadow-2xl transition-transform duration-300 ease-in-out lg:hidden ${open ? "translate-x-0" : "translate-x-full"}`}
-      >
-        <div className="flex h-16 sm:h-20 items-center justify-between border-b border-border/60 px-4">
-          <span className="font-display text-xl text-ink font-semibold tracking-wide">Menu</span>
-          <button
-            className="p-2 text-ink/70 hover:text-ink"
-            onClick={() => setOpen(false)}
-            aria-label="Close Menu"
-          >
-            <X className="h-6 w-6" />
-          </button>
-        </div>
-
-        <div className="flex h-[calc(100%-4rem)] sm:h-[calc(100%-5rem)] flex-col overflow-y-auto px-4 py-6">
-          <nav className="flex flex-col gap-2">
-            {nav.map((item) => (
-              <Link
-                key={item.name}
-                to={item.path}
-                className="flex items-center justify-between rounded-xl px-4 py-3 text-base font-medium text-ink/80 transition-colors hover:bg-beige hover:text-ink"
-                onClick={() => setOpen(false)}
-              >
-                {item.name}
-                <ChevronRight className="h-4 w-4 text-mute" />
-              </Link>
-            ))}
-            <Link
-              to="/wishlist"
-              className="flex items-center justify-between rounded-xl px-4 py-3 text-base font-medium text-ink/80 transition-colors hover:bg-beige hover:text-ink"
+      {open && (
+        <div
+          id="mobile-store-menu"
+          className="fixed inset-y-0 right-0 z-[101] w-[min(88vw,320px)] transform bg-cream shadow-2xl transition-transform duration-300 ease-in-out lg:hidden"
+        >
+          <div className="flex h-16 sm:h-20 items-center justify-between border-b border-border/60 px-4">
+            <span className="font-display text-xl text-ink font-semibold tracking-normal">
+              Menu
+            </span>
+            <button
+              className="grid h-11 w-11 place-items-center rounded-full text-ink/70 hover:bg-beige hover:text-ink"
               onClick={() => setOpen(false)}
+              aria-label="Close Menu"
             >
-              <div className="flex items-center gap-2">
-                Wishlist
-                {wishlistIds.length > 0 && (
-                  <span className="bg-gold text-cocoa-deep text-xs font-bold px-2 py-0.5 rounded-full">
-                    {wishlistIds.length}
-                  </span>
-                )}
-              </div>
-              <ChevronRight className="h-4 w-4 text-mute" />
-            </Link>
-          </nav>
+              <X className="h-6 w-6" />
+            </button>
+          </div>
 
-          <div className="mt-auto pt-6 pb-4">
-            {user ? (
-              <div className="rounded-2xl border border-border/60 bg-white p-4">
-                <div className="mb-3 flex items-center justify-between border-b border-border/60 pb-3">
-                  <span className="text-sm font-medium text-ink truncate max-w-[180px]">
-                    {user.email}
-                  </span>
-                </div>
-                <button
-                  onClick={() => {
-                    signOut();
-                    setOpen(false);
-                  }}
-                  className="w-full rounded-xl bg-cocoa-deep px-4 py-2.5 text-sm font-semibold text-cream transition hover:bg-cocoa"
-                >
-                  Sign Out
-                </button>
-                {user.role === "admin" && (
-                  <Link
-                    to="/admin"
-                    onClick={() => setOpen(false)}
-                    className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-gold px-4 py-2.5 text-sm font-semibold text-cocoa-deep transition hover:bg-gold-soft"
-                  >
-                    <Shield className="h-4 w-4" />
-                    Admin Panel
-                  </Link>
-                )}
-              </div>
-            ) : (
-              <div className="rounded-2xl border border-border/60 bg-white p-4 text-center">
-                <p className="text-xs text-mute mb-3">
-                  Sign in to sync your cart and wishlist across devices.
-                </p>
+          <div className="flex h-[calc(100%-4rem)] sm:h-[calc(100%-5rem)] flex-col overflow-y-auto px-4 py-6">
+            <nav className="flex flex-col gap-2">
+              {nav.map((item) => (
                 <Link
-                  to="/auth"
-                  className="block w-full rounded-xl bg-gold px-4 py-3 text-sm font-semibold text-cocoa-deep transition hover:bg-gold-soft"
+                  key={item.name}
+                  to={item.path}
+                  className="flex min-h-11 items-center justify-between rounded-xl px-4 py-3 text-base font-medium text-ink/80 transition-colors hover:bg-beige hover:text-ink"
                   onClick={() => setOpen(false)}
                 >
-                  Sign In / Register
+                  {item.name}
+                  <ChevronRight className="h-4 w-4 text-mute" />
                 </Link>
-              </div>
-            )}
+              ))}
+              <Link
+                to="/wishlist"
+                className="flex min-h-11 items-center justify-between rounded-xl px-4 py-3 text-base font-medium text-ink/80 transition-colors hover:bg-beige hover:text-ink"
+                onClick={() => setOpen(false)}
+              >
+                <div className="flex items-center gap-2">
+                  Wishlist
+                  {wishlistIds.length > 0 && (
+                    <span className="bg-gold text-cocoa-deep text-xs font-bold px-2 py-0.5 rounded-full">
+                      {wishlistIds.length}
+                    </span>
+                  )}
+                </div>
+                <ChevronRight className="h-4 w-4 text-mute" />
+              </Link>
+            </nav>
+
+            <div className="mt-auto pt-6 pb-4">
+              {user ? (
+                <div className="rounded-2xl border border-border/60 bg-white p-4">
+                  <div className="mb-3 flex items-center justify-between border-b border-border/60 pb-3">
+                    <span className="text-sm font-medium text-ink truncate max-w-[180px]">
+                      {user.email}
+                    </span>
+                  </div>
+                  <button
+                    onClick={() => {
+                      signOut();
+                      setOpen(false);
+                    }}
+                    className="min-h-11 w-full rounded-xl bg-cocoa-deep px-4 text-sm font-semibold text-cream transition hover:bg-cocoa"
+                  >
+                    Sign Out
+                  </button>
+                  {user.role === "admin" && (
+                    <Link
+                      to="/admin"
+                      onClick={() => setOpen(false)}
+                      className="mt-3 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-gold px-4 text-sm font-semibold text-cocoa-deep transition hover:bg-gold-soft"
+                    >
+                      <Shield className="h-4 w-4" />
+                      Admin Panel
+                    </Link>
+                  )}
+                </div>
+              ) : (
+                <div className="rounded-2xl border border-border/60 bg-white p-4 text-center">
+                  <p className="text-xs text-mute mb-3">
+                    Sign in to sync your cart and wishlist across devices.
+                  </p>
+                  <Link
+                    to="/auth"
+                    className="flex min-h-11 w-full items-center justify-center rounded-xl bg-gold px-4 text-sm font-semibold text-cocoa-deep transition hover:bg-gold-soft"
+                    onClick={() => setOpen(false)}
+                  >
+                    Sign In / Register
+                  </Link>
+                </div>
+              )}
+            </div>
           </div>
         </div>
-      </div>
+      )}
     </header>
   );
 }

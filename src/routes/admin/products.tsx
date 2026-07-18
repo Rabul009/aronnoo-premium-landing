@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState } from "react";
 import { insforge } from "../../lib/insforge";
 import { Product } from "../../types";
 import { useAuth } from "../../lib/auth";
@@ -10,7 +10,6 @@ import {
   Trash2,
   Loader2,
   X,
-  Upload,
   Search,
   Filter,
   Image as ImageIcon,
@@ -18,7 +17,13 @@ import {
 } from "lucide-react";
 import { Pagination } from "../../components/ui/pagination";
 import { EmptyState } from "../../components/ui/EmptyState";
-
+import { ImageGalleryUploader } from "../../components/ui/ImageGalleryUploader";
+import {
+  getPrimaryImage,
+  normalizeProductImages,
+  prepareProductImagesForSave,
+} from "../../lib/imageUtils";
+import { toast } from "sonner";
 export const Route = createFileRoute("/admin/products")({
   component: AdminProducts,
 });
@@ -46,14 +51,13 @@ function AdminProducts() {
     category: "",
     price: 0,
     stock: 10,
-    image_url: "",
+    images: [],
     badge: "",
     description: "",
     is_active: true,
   });
-  const [file, setFile] = useState<File | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState("");
 
   const [categories, setCategories] = useState<{ name: string }[]>(_cachedAdminCategories || []);
 
@@ -85,7 +89,7 @@ function AdminProducts() {
         setCategories(data);
       }
     } catch (err) {
-      console.error("Failed to fetch categories:", err);
+      console.error("Failed to fetch product categories");
     }
   }
 
@@ -94,7 +98,9 @@ function AdminProducts() {
     try {
       const { data, error } = await insforge.database
         .from("products")
-        .select("id,name,description,price,category,image_url,badge,stock,is_active,created_at")
+        .select(
+          "id,name,description,price,category,image_url,images,badge,stock,is_active,created_at",
+        )
         .order("created_at", { ascending: false });
       if (error) throw error;
       if (data) {
@@ -102,7 +108,7 @@ function AdminProducts() {
         setProducts(data);
       }
     } catch (err) {
-      console.error("Failed to fetch products:", err);
+      console.error("Failed to fetch products");
     } finally {
       if (!isBackground) setLoading(false);
     }
@@ -115,64 +121,78 @@ function AdminProducts() {
       if (error) throw error;
       fetchProducts(true);
     } catch (err) {
-      console.error("Delete failed:", err);
-      alert(getErrorMessage(err, "Failed to delete product. It may be linked to existing orders."));
+      console.error("Product deletion failed");
+      toast.error(
+        getErrorMessage(err, "Failed to delete product. It may be linked to existing orders."),
+      );
     }
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    setSaving(true);
-    let finalImageUrl = form.image_url;
+    setFormError("");
 
-    if (file) {
-      try {
-        const fileExt = file.name.split(".").pop();
-        const fileName = `${Math.random().toString(36).substring(2, 15)}.${fileExt}`;
-        const { data, error } = await insforge.storage.from("uploads").upload(fileName, file);
-        if (error) throw error;
-        if (data) {
-          finalImageUrl =
-            insforge.storage.from("uploads").getPublicUrl(data.key).data?.publicUrl || "";
-        }
-      } catch (err) {
-        console.error("Upload failed:", err);
-        alert("Image upload failed");
-        setSaving(false);
-        return;
-      }
+    const normalizedImages = prepareProductImagesForSave(
+      form.images || [],
+      form.name || "Product image",
+    );
+    const primaryUrl =
+      normalizedImages.find((image) => image.isPrimary)?.url || normalizedImages[0]?.url;
+
+    if (normalizedImages.length === 0 || !primaryUrl) {
+      setFormError("Add at least one product image before saving.");
+      return;
     }
 
+    setSaving(true);
+
     try {
-      const finalForm = { ...form, image_url: finalImageUrl, user_id: user?.id };
+      const payload: Record<string, unknown> = {
+        name: form.name,
+        category: form.category,
+        price: Number(form.price || 0),
+        stock: Number(form.stock || 0),
+        images: normalizedImages,
+        image_url: primaryUrl,
+        badge: form.badge || null,
+        description: form.description || null,
+        is_active: form.is_active ?? true,
+      };
+
+      if (!form.id) {
+        payload.user_id = user?.id;
+      }
 
       let error;
-      if (finalForm.id) {
-        const res = await insforge.database
-          .from("products")
-          .update(finalForm)
-          .eq("id", finalForm.id);
+      if (form.id) {
+        const res = await insforge.database.from("products").update(payload).eq("id", form.id);
         error = res.error;
       } else {
-        const res = await insforge.database.from("products").insert([finalForm]);
+        const res = await insforge.database.from("products").insert([payload]);
         error = res.error;
       }
 
       if (error) throw error;
 
       setIsModalOpen(false);
+      toast.success(form.id ? "Product updated" : "Product created");
       fetchProducts(true);
     } catch (err) {
-      console.error("Save failed:", err);
-      alert(getErrorMessage(err, "Failed to save product."));
+      console.error("Product save failed");
+      setFormError(getErrorMessage(err, "Failed to save product."));
     } finally {
       setSaving(false);
     }
   }
 
   function openEdit(p: Product) {
-    setForm({ ...p, is_active: p.is_active ?? true });
-    setFile(null);
+    setForm({
+      ...p,
+      images: normalizeProductImages(p),
+      image_url: getPrimaryImage(p),
+      is_active: p.is_active ?? true,
+    });
+    setFormError("");
     setIsModalOpen(true);
   }
 
@@ -182,12 +202,12 @@ function AdminProducts() {
       category: categories.length > 0 ? categories[0].name : "",
       price: 0,
       stock: 10,
-      image_url: "",
+      images: [],
       badge: "",
       description: "",
       is_active: true,
     });
-    setFile(null);
+    setFormError("");
     setIsModalOpen(true);
   }
 
@@ -248,7 +268,7 @@ function AdminProducts() {
               placeholder="Search products by name..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-10 pr-4 py-2.5 bg-white border border-border rounded-xl text-sm focus:outline-none focus:border-gold focus:ring-4 focus:ring-gold/10 transition-all shadow-sm"
+              className="min-h-11 w-full pl-10 pr-4 bg-white border border-border rounded-xl text-sm focus:outline-none focus:border-gold focus:ring-4 focus:ring-gold/10 transition-all shadow-sm"
             />
           </div>
           <div className="relative sm:w-64">
@@ -256,7 +276,7 @@ function AdminProducts() {
             <select
               value={filterCategory}
               onChange={(e) => setFilterCategory(e.target.value)}
-              className="w-full pl-10 pr-10 py-2.5 bg-white border border-border rounded-xl text-sm appearance-none focus:outline-none focus:border-gold focus:ring-4 focus:ring-gold/10 transition-all shadow-sm"
+              className="min-h-11 w-full pl-10 pr-10 bg-white border border-border rounded-xl text-sm appearance-none focus:outline-none focus:border-gold focus:ring-4 focus:ring-gold/10 transition-all shadow-sm"
             >
               <option value="All">All Categories</option>
               {categories.map((c) => (
@@ -292,9 +312,9 @@ function AdminProducts() {
                 className="p-4 sm:p-6 hover:bg-slate-50/50 transition-colors flex gap-4"
               >
                 <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-xl bg-slate-100 border border-border/50 overflow-hidden shrink-0 flex items-center justify-center">
-                  {p.image_url ? (
+                  {getPrimaryImage(p) !== "/assets/p-handbag.webp" ? (
                     <img
-                      src={p.image_url}
+                      src={getPrimaryImage(p)}
                       alt={p.name}
                       loading="lazy"
                       decoding="async"
@@ -326,13 +346,15 @@ function AdminProducts() {
                     <div className="flex gap-1">
                       <button
                         onClick={() => openEdit(p)}
-                        className="p-2 text-mute hover:text-gold transition-colors rounded-lg hover:bg-gold/10"
+                        className="grid h-11 w-11 place-items-center text-mute hover:text-gold transition-colors rounded-lg hover:bg-gold/10"
+                        aria-label={`Edit ${p.name}`}
                       >
                         <Edit2 className="h-4 w-4" />
                       </button>
                       <button
                         onClick={() => handleDelete(p.id)}
-                        className="p-2 text-mute hover:text-red-500 transition-colors rounded-lg hover:bg-red-50"
+                        className="grid h-11 w-11 place-items-center text-mute hover:text-red-500 transition-colors rounded-lg hover:bg-red-50"
+                        aria-label={`Delete ${p.name}`}
                       >
                         <Trash2 className="h-4 w-4" />
                       </button>
@@ -361,9 +383,9 @@ function AdminProducts() {
                 <tr key={p.id} className="hover:bg-slate-50/50 transition-colors group">
                   <td className="px-6 py-4 flex items-center gap-4 whitespace-nowrap">
                     <div className="h-12 w-12 rounded-lg bg-slate-100 border border-border/50 overflow-hidden shrink-0 flex items-center justify-center">
-                      {p.image_url ? (
+                      {getPrimaryImage(p) !== "/assets/p-handbag.webp" ? (
                         <img
-                          src={p.image_url}
+                          src={getPrimaryImage(p)}
                           alt={p.name}
                           loading="lazy"
                           decoding="async"
@@ -399,13 +421,15 @@ function AdminProducts() {
                   <td className="px-6 py-4 flex justify-end gap-2 whitespace-nowrap">
                     <button
                       onClick={() => openEdit(p)}
-                      className="p-2 text-mute hover:text-gold transition-colors rounded-lg hover:bg-gold/10 opacity-0 group-hover:opacity-100 focus:opacity-100"
+                      className="grid h-11 w-11 place-items-center text-mute hover:text-gold transition-colors rounded-lg hover:bg-gold/10 opacity-0 group-hover:opacity-100 focus:opacity-100"
+                      aria-label={`Edit ${p.name}`}
                     >
                       <Edit2 className="h-4 w-4" />
                     </button>
                     <button
                       onClick={() => handleDelete(p.id)}
-                      className="p-2 text-mute hover:text-red-500 transition-colors rounded-lg hover:bg-red-50 opacity-0 group-hover:opacity-100 focus:opacity-100"
+                      className="grid h-11 w-11 place-items-center text-mute hover:text-red-500 transition-colors rounded-lg hover:bg-red-50 opacity-0 group-hover:opacity-100 focus:opacity-100"
+                      aria-label={`Delete ${p.name}`}
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>
@@ -461,14 +485,15 @@ function AdminProducts() {
       {/* Enhanced Modal */}
       {isModalOpen && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-0 sm:p-4 bg-black/40 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className="w-full h-full sm:h-auto sm:max-w-2xl max-h-full sm:max-h-[90vh] rounded-none sm:rounded-3xl bg-white shadow-2xl overflow-hidden flex flex-col animate-in zoom-in-95 duration-200">
+          <div className="w-full h-full sm:h-auto sm:max-w-3xl max-h-full sm:max-h-[90vh] rounded-none sm:rounded-3xl bg-white shadow-2xl overflow-hidden flex flex-col animate-in zoom-in-95 duration-200">
             <div className="flex justify-between items-center px-6 sm:px-8 py-5 border-b border-border/50 shrink-0 bg-slate-50/50">
               <h2 className="text-xl font-display font-bold text-ink">
                 {form.id ? "Edit Product" : "Add New Product"}
               </h2>
               <button
                 onClick={() => setIsModalOpen(false)}
-                className="p-2 text-mute hover:text-ink hover:bg-border/50 rounded-full transition-colors"
+                className="grid h-11 w-11 place-items-center text-mute hover:text-ink hover:bg-border/50 rounded-full transition-colors"
+                aria-label="Close product form"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -476,6 +501,11 @@ function AdminProducts() {
 
             <div className="overflow-y-auto px-6 sm:px-8 py-6 overscroll-contain pb-24 sm:pb-6">
               <form onSubmit={handleSubmit} className="space-y-6">
+                {formError && (
+                  <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700">
+                    {formError}
+                  </div>
+                )}
                 <div className="grid sm:grid-cols-2 gap-6">
                   <div className="sm:col-span-2">
                     <label className="text-xs font-semibold text-mute uppercase tracking-wider mb-1.5 block">
@@ -556,50 +586,12 @@ function AdminProducts() {
 
                   <div className="sm:col-span-2">
                     <label className="text-xs font-semibold text-mute uppercase tracking-wider mb-1.5 block">
-                      Product Image
+                      Product Images
                     </label>
-                    <div
-                      className="flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-border/80 bg-slate-50 py-8 hover:bg-slate-100 hover:border-gold/50 transition-all mb-3 text-center group"
-                      onClick={() => fileInputRef.current?.click()}
-                    >
-                      {file ? (
-                        <div className="text-sm font-medium text-gold truncate px-4 w-full">
-                          {file.name}
-                        </div>
-                      ) : (
-                        <>
-                          <div className="w-12 h-12 bg-white rounded-full shadow-sm flex items-center justify-center mb-3 group-hover:scale-110 transition-transform">
-                            <Upload className="h-5 w-5 text-mute" />
-                          </div>
-                          <span className="text-sm font-medium text-ink block mb-1">
-                            Click to upload image
-                          </span>
-                          <span className="text-xs text-mute">SVG, PNG, JPG or GIF (max. 5MB)</span>
-                        </>
-                      )}
-                      <input
-                        type="file"
-                        ref={fileInputRef}
-                        className="hidden"
-                        accept="image/*"
-                        onChange={(e) => setFile(e.target.files?.[0] || null)}
-                      />
-                    </div>
-
-                    <div className="flex items-center gap-3">
-                      <div className="h-px bg-border/50 flex-1"></div>
-                      <span className="text-xs text-mute font-medium uppercase tracking-wider">
-                        OR
-                      </span>
-                      <div className="h-px bg-border/50 flex-1"></div>
-                    </div>
-
-                    <input
-                      type="url"
-                      value={form.image_url || ""}
-                      onChange={(e) => setForm({ ...form, image_url: e.target.value })}
-                      placeholder="Paste existing image URL here"
-                      className="w-full rounded-xl border border-border bg-white px-4 py-3 text-sm focus:border-gold outline-none focus:ring-4 focus:ring-gold/10 transition-all mt-3"
+                    <ImageGalleryUploader
+                      images={form.images || []}
+                      onChange={(images) => setForm({ ...form, images })}
+                      productName={form.name || "Product image"}
                     />
                   </div>
 
@@ -635,18 +627,18 @@ function AdminProducts() {
                   </div>
                 </div>
 
-                <div className="mt-8 flex justify-end gap-3 pt-6 border-t border-border/50">
+                <div className="mt-8 flex flex-col-reverse sm:flex-row sm:justify-end gap-3 pt-6 border-t border-border/50">
                   <button
                     type="button"
                     onClick={() => setIsModalOpen(false)}
-                    className="px-5 py-2.5 text-sm font-semibold text-mute hover:text-ink hover:bg-slate-50 rounded-xl transition-colors"
+                    className="min-h-11 px-5 text-sm font-semibold text-mute hover:text-ink hover:bg-slate-50 rounded-xl transition-colors"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
                     disabled={saving}
-                    className="px-6 py-2.5 bg-cocoa-deep text-cream text-sm font-semibold rounded-xl hover:bg-cocoa disabled:opacity-50 transition-all flex items-center gap-2 shadow-lg shadow-cocoa/20"
+                    className="min-h-11 px-6 bg-cocoa-deep text-cream text-sm font-semibold rounded-xl hover:bg-cocoa disabled:opacity-50 transition-all flex items-center justify-center gap-2 shadow-lg shadow-cocoa/20"
                   >
                     {saving && <Loader2 className="w-4 h-4 animate-spin" />}
                     {saving ? "Saving..." : form.id ? "Update Product" : "Create Product"}

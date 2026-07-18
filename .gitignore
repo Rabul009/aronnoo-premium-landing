@@ -6,6 +6,7 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
+e2e-test-report.json
 
 node_modules
 dist
@@ -40,6 +41,7 @@ dist-ssr
 .insforge
 .agent
 .agents
+scratch/
 .augment
 .claude
 .cline

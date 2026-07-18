@@ -5,6 +5,7 @@ import { Loader2, Plus, Trash2, Edit2, X, MapPin, Truck, Search, Clock } from "l
 import { getErrorMessage } from "../../lib/utils";
 import { Pagination } from "../../components/ui/pagination";
 import { EmptyState } from "../../components/ui/EmptyState";
+import { toast } from "sonner";
 
 export const Route = createFileRoute("/admin/delivery")({
   component: AdminDeliveryZones,
@@ -55,7 +56,7 @@ function AdminDeliveryZones() {
         setZones(data as DeliveryZone[]);
       }
     } catch (err) {
-      console.error("Failed to fetch zones:", err);
+      console.error("Failed to fetch delivery zones");
     } finally {
       if (!isBackground) setLoading(false);
     }
@@ -68,8 +69,8 @@ function AdminDeliveryZones() {
       if (error) throw error;
       fetchZones();
     } catch (err) {
-      console.error("Delete failed:", err);
-      alert(getErrorMessage(err, "Failed to delete delivery zone."));
+      console.error("Delivery-zone deletion failed");
+      toast.error(getErrorMessage(err, "Failed to delete delivery zone."));
     }
   }
 
@@ -95,8 +96,8 @@ function AdminDeliveryZones() {
       setIsModalOpen(false);
       fetchZones();
     } catch (err) {
-      console.error("Save failed:", err);
-      alert(getErrorMessage(err, "Failed to save delivery zone."));
+      console.error("Delivery-zone save failed");
+      toast.error(getErrorMessage(err, "Failed to save delivery zone."));
     }
   }
 
@@ -160,7 +161,7 @@ function AdminDeliveryZones() {
               placeholder="Search delivery zones..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="w-full pl-10 pr-4 py-2.5 bg-white border border-border rounded-xl text-sm focus:outline-none focus:border-gold focus:ring-4 focus:ring-gold/10 transition-all shadow-sm max-w-md"
+              className="min-h-11 w-full pl-10 pr-4 bg-white border border-border rounded-xl text-sm focus:outline-none focus:border-gold focus:ring-4 focus:ring-gold/10 transition-all shadow-sm max-w-md"
             />
           </div>
         </div>
@@ -209,13 +210,14 @@ function AdminDeliveryZones() {
                       setForm(z);
                       setIsModalOpen(true);
                     }}
-                    className="flex-1 flex items-center justify-center gap-2 px-4 py-2 bg-slate-100 text-ink rounded-lg text-sm font-semibold hover:bg-slate-200 transition-colors"
+                    className="flex-1 flex min-h-11 items-center justify-center gap-2 px-4 bg-slate-100 text-ink rounded-lg text-sm font-semibold hover:bg-slate-200 transition-colors"
                   >
                     <Edit2 className="h-4 w-4" /> Edit
                   </button>
                   <button
                     onClick={() => z.id && handleDelete(z.id)}
-                    className="flex items-center justify-center gap-2 px-4 py-2 bg-red-50 text-red-600 rounded-lg text-sm font-semibold hover:bg-red-100 transition-colors"
+                    className="flex min-h-11 items-center justify-center gap-2 px-4 bg-red-50 text-red-600 rounded-lg text-sm font-semibold hover:bg-red-100 transition-colors"
+                    aria-label={`Delete ${z.zone_name}`}
                   >
                     <Trash2 className="h-4 w-4" />
                   </button>
@@ -276,14 +278,14 @@ function AdminDeliveryZones() {
                         setForm(z);
                         setIsModalOpen(true);
                       }}
-                      className="p-2 text-mute hover:text-gold transition rounded-md hover:bg-gold/10"
+                      className="grid h-11 w-11 place-items-center text-mute hover:text-gold transition rounded-md hover:bg-gold/10"
                       title="Edit"
                     >
                       <Edit2 className="h-4 w-4" />
                     </button>
                     <button
                       onClick={() => z.id && handleDelete(z.id)}
-                      className="p-2 text-mute hover:text-red-500 transition rounded-md hover:bg-red-50"
+                      className="grid h-11 w-11 place-items-center text-mute hover:text-red-500 transition rounded-md hover:bg-red-50"
                       title="Delete"
                     >
                       <Trash2 className="h-4 w-4" />
@@ -352,7 +354,8 @@ function AdminDeliveryZones() {
               </h2>
               <button
                 onClick={() => setIsModalOpen(false)}
-                className="p-2 text-mute hover:text-ink hover:bg-slate-100 rounded-full transition-colors"
+                className="grid h-11 w-11 place-items-center text-mute hover:text-ink hover:bg-slate-100 rounded-full transition-colors"
+                aria-label="Close delivery zone form"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -375,7 +378,7 @@ function AdminDeliveryZones() {
                     />
                   </div>
 
-                  <div className="grid grid-cols-2 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <label className="text-xs font-bold text-mute uppercase tracking-wider mb-2 block">
                         Shipping Charge (৳)
@@ -433,7 +436,7 @@ function AdminDeliveryZones() {
               <button
                 type="submit"
                 form="zone-form"
-                className="w-full py-3.5 bg-cocoa-deep text-cream text-sm font-bold rounded-xl hover:bg-cocoa active:scale-[0.98] transition-all shadow-sm flex items-center justify-center gap-2"
+                className="min-h-12 w-full bg-cocoa-deep text-cream text-sm font-bold rounded-xl hover:bg-cocoa active:scale-[0.98] transition-all shadow-sm flex items-center justify-center gap-2"
               >
                 {form.id ? "Save Changes" : "Create Zone"}
               </button>

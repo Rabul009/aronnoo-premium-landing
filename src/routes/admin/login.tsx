@@ -1,9 +1,9 @@
 import { createFileRoute, useNavigate, Link } from "@tanstack/react-router";
 import { useState, useEffect } from "react";
-import { insforge } from "../../lib/insforge";
+import { getClientAccessToken, insforge } from "../../lib/insforge";
 import { useAuth } from "../../lib/auth";
 import { Shield } from "lucide-react";
-import { getErrorMessage } from "../../lib/utils";
+import { checkAdminLoginRateLimit, establishAdminSession } from "../../lib/admin-auth.server";
 
 export const Route = createFileRoute("/admin/login")({
   component: AdminLogin,
@@ -14,12 +14,16 @@ function AdminLogin() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const { user, refreshUser, signOut } = useAuth();
+  const { user, refreshUser } = useAuth();
   const navigate = useNavigate();
 
   useEffect(() => {
     if (user && user.role === "admin") {
-      navigate({ to: "/admin" });
+      void establishAdminSession({ data: { authToken: getClientAccessToken() } })
+        .then((result) => {
+          if (result.success) navigate({ to: "/admin" });
+        })
+        .catch(() => setError("Admin access could not be verified. Please sign in again."));
     }
   }, [user, navigate]);
 
@@ -29,29 +33,32 @@ function AdminLogin() {
     setLoading(true);
 
     try {
+      const rateLimit = await checkAdminLoginRateLimit({ data: { email } });
+      if (!rateLimit.success) throw new Error(rateLimit.error);
       const { data, error: signInError } = await insforge.auth.signInWithPassword({
-        email,
+        email: email.trim().toLowerCase(),
         password,
       });
       if (signInError) throw signInError;
 
-      if (data?.user) {
-        const { data: adminData, error: adminError } = await insforge.database
-          .from("admins")
-          .select("user_id")
-          .eq("user_id", data.user.id)
-          .single();
-
-        if (adminError || !adminData) {
-          await insforge.auth.signOut();
-          throw new Error("Access denied. Admin privileges required.");
-        }
+      if (!data?.user || !data.accessToken) throw new Error("Authentication failed.");
+      const session = await establishAdminSession({
+        data: { authToken: data.accessToken },
+      });
+      if (!session.success) {
+        await insforge.auth.signOut();
+        throw new Error("Access denied. Admin privileges required.");
       }
 
       await refreshUser();
       navigate({ to: "/admin" });
     } catch (err) {
-      setError(getErrorMessage(err, "Authentication failed."));
+      const message = err instanceof Error ? err.message : "";
+      setError(
+        /too many|rate limit|try again in/i.test(message)
+          ? "Too many sign-in attempts. Please wait and try again."
+          : "Sign-in failed. Check your credentials and admin access.",
+      );
     } finally {
       setLoading(false);
     }
@@ -69,39 +76,60 @@ function AdminLogin() {
         </div>
 
         {error && (
-          <div className="mb-6 rounded-lg bg-red-100 p-4 text-sm text-red-600 border border-red-200">
+          <div
+            id="admin-login-error"
+            role="alert"
+            aria-live="polite"
+            className="mb-6 rounded-lg border border-red-200 bg-red-100 p-4 text-sm text-red-700"
+          >
             {error}
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="flex flex-col gap-5">
+        <form onSubmit={handleSubmit} className="flex flex-col gap-5" aria-busy={loading}>
           <div>
-            <label className="mb-1.5 block text-sm font-medium text-ink">Admin Email</label>
+            <label htmlFor="admin-email" className="mb-1.5 block text-sm font-medium text-ink">
+              Admin Email
+            </label>
             <input
+              id="admin-email"
+              name="email"
               type="email"
               required
+              autoComplete="email"
+              autoCapitalize="none"
+              spellCheck={false}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              className="w-full rounded-xl border border-border bg-white px-4 py-3 text-sm text-ink focus:border-gold focus:outline-none focus:ring-1 focus:ring-gold"
-              placeholder="admin@aronnoo.com"
+              disabled={loading}
+              aria-describedby={error ? "admin-login-error" : undefined}
+              className="min-h-12 w-full rounded-xl border border-border bg-white px-4 py-3 text-base text-ink focus:border-gold focus:outline-none focus:ring-2 focus:ring-gold/40 disabled:cursor-not-allowed disabled:opacity-60"
+              placeholder="you@example.com"
             />
           </div>
           <div>
-            <label className="mb-1.5 block text-sm font-medium text-ink">Password</label>
+            <label htmlFor="admin-password" className="mb-1.5 block text-sm font-medium text-ink">
+              Password
+            </label>
             <input
+              id="admin-password"
+              name="password"
               type="password"
               required
+              autoComplete="current-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="w-full rounded-xl border border-border bg-white px-4 py-3 text-sm text-ink focus:border-gold focus:outline-none focus:ring-1 focus:ring-gold"
-              placeholder="••••••••"
+              disabled={loading}
+              aria-describedby={error ? "admin-login-error" : undefined}
+              className="min-h-12 w-full rounded-xl border border-border bg-white px-4 py-3 text-base text-ink focus:border-gold focus:outline-none focus:ring-2 focus:ring-gold/40 disabled:cursor-not-allowed disabled:opacity-60"
+              placeholder="Enter your password"
             />
           </div>
 
           <button
             type="submit"
             disabled={loading}
-            className="mt-4 w-full rounded-full bg-cocoa-deep py-3.5 text-sm font-semibold text-cream transition hover:bg-cocoa disabled:opacity-50"
+            className="mt-4 min-h-12 w-full rounded-full bg-cocoa-deep px-6 py-3.5 text-sm font-semibold text-cream transition hover:bg-cocoa focus:outline-none focus:ring-2 focus:ring-gold focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {loading ? "Authenticating..." : "Sign In to Admin"}
           </button>

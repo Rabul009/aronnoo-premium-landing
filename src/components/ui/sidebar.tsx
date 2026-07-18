@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components -- Sidebar components and their context hook are one public compound-component API. */
 import * as React from "react";
 import { Slot } from "@radix-ui/react-slot";
 import { cva, type VariantProps } from "class-variance-authority";

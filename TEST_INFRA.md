@@ -11,9 +11,9 @@ The Aronnoo E2E testing framework is designed to perform integration and E2E ver
 ### Environment & Connections
 
 - **Database Connection**: The test runner connects directly to the PostgreSQL database instance using standard PostgreSQL client connection parameters:
-  - URL: `postgresql://postgres:***@tpgs5a5v.us-east.database.insforge.app:5432/insforge?sslmode=require`
+  - URL: use `DATABASE_URL` or `DB_URL` from your local/deployment environment.
 - **SDK Client**: Tests use the `@insforge/sdk` client to execute operations through the InsForge API gateway:
-  - Gateway URL: `https://tpgs5a5v.us-east.insforge.app`
+  - Gateway URL: `https://YOUR_INSFORGE_APPKEY.us-east.insforge.app`
   - Authentication: Dynamic setup of guest clients (anonymous key) and authenticated clients (via sign-up and sign-in routes).
 
 ---

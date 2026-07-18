@@ -1,4 +1,4 @@
-import { createFileRoute, Outlet, Link, useLocation } from "@tanstack/react-router";
+import { createFileRoute, Outlet, Link, useLocation, redirect } from "@tanstack/react-router";
 import { RequireAdmin } from "../components/RequireAdmin";
 import {
   LayoutDashboard,
@@ -19,8 +19,19 @@ import {
 } from "lucide-react";
 import { useAuth } from "../lib/auth";
 import { useState, useEffect } from "react";
+import { verifyAdminSession } from "../lib/admin-auth.server";
 
 export const Route = createFileRoute("/admin")({
+  head: () => ({
+    meta: [{ name: "robots", content: "noindex, nofollow, noarchive" }],
+  }),
+  beforeLoad: async ({ location }) => {
+    if (location.pathname === "/admin/login") return;
+    const result = await verifyAdminSession();
+    if (!result.authorized) {
+      throw redirect({ to: "/admin/login" });
+    }
+  },
   component: AdminLayout,
 });
 
@@ -55,7 +66,7 @@ function AdminLayout() {
 
   return (
     <RequireAdmin>
-      <div className="flex min-h-screen bg-[#F8F9FA] overflow-hidden font-sans">
+      <div className="flex min-h-screen bg-[#F8F9FA] overflow-x-hidden font-sans">
         {/* Mobile Header Toggle */}
         <div className="lg:hidden fixed top-0 left-0 right-0 h-16 bg-white/80 backdrop-blur-md text-ink z-[40] flex items-center justify-between px-4 shadow-sm border-b border-border/50">
           <div className="flex items-center gap-2">
@@ -66,8 +77,9 @@ function AdminLayout() {
           </div>
           <button
             onClick={() => setIsMobileOpen(true)}
-            className="p-2 text-mute hover:text-ink transition-colors"
+            className="grid h-11 w-11 place-items-center rounded-full text-mute hover:bg-cream hover:text-ink transition-colors"
             aria-label="Toggle sidebar"
+            aria-expanded={isMobileOpen}
           >
             <Menu className="h-6 w-6" />
           </button>
@@ -87,7 +99,7 @@ function AdminLayout() {
         <aside
           className={`flex-shrink-0 bg-white border-r border-border/50 text-ink flex flex-col fixed inset-y-0 left-0 z-[60] transition-all duration-300 ease-[cubic-bezier(0.4,0,0.2,1)] ${
             isMobileOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"
-          } ${isCollapsed ? "lg:w-[88px]" : "lg:w-72"} w-72 shadow-2xl lg:shadow-none`}
+          } ${isCollapsed ? "lg:w-[88px]" : "lg:w-72"} w-[min(88vw,18rem)] shadow-2xl lg:shadow-none`}
         >
           <div className="h-20 px-6 flex items-center justify-between border-b border-border/50">
             {!isCollapsed && (
@@ -104,7 +116,8 @@ function AdminLayout() {
 
             <button
               onClick={() => setIsCollapsed(!isCollapsed)}
-              className={`hidden lg:grid w-8 h-8 place-items-center rounded-lg border border-border/50 text-mute hover:text-ink hover:bg-cream transition-colors ${isCollapsed ? "mx-auto" : ""}`}
+              className={`hidden lg:grid h-11 w-11 place-items-center rounded-lg border border-border/50 text-mute hover:text-ink hover:bg-cream transition-colors ${isCollapsed ? "mx-auto" : ""}`}
+              aria-label={isCollapsed ? "Expand sidebar" : "Collapse sidebar"}
             >
               {isCollapsed ? (
                 <ChevronRight className="h-4 w-4" />
@@ -115,7 +128,7 @@ function AdminLayout() {
 
             <button
               onClick={() => setIsMobileOpen(false)}
-              className="lg:hidden p-2 rounded-lg text-mute hover:text-ink hover:bg-cream transition-colors"
+              className="lg:hidden grid h-11 w-11 place-items-center rounded-lg text-mute hover:text-ink hover:bg-cream transition-colors"
               aria-label="Close sidebar"
             >
               <X className="h-5 w-5" />
@@ -135,7 +148,7 @@ function AdminLayout() {
                   key={item.name}
                   to={item.path}
                   title={isCollapsed ? item.name : undefined}
-                  className={`flex items-center gap-3.5 py-3 rounded-xl text-sm font-medium transition-all duration-200 group relative ${
+                  className={`flex min-h-11 items-center gap-3.5 py-3 rounded-xl text-sm font-medium transition-all duration-200 group relative ${
                     isCollapsed ? "lg:justify-center px-0" : "px-3.5"
                   } ${
                     isActive
@@ -163,7 +176,7 @@ function AdminLayout() {
             <button
               onClick={signOut}
               title={isCollapsed ? "Sign Out" : undefined}
-              className={`flex items-center gap-3.5 py-3 rounded-xl text-sm font-medium text-red-500/80 hover:bg-red-50 hover:text-red-600 transition-colors w-full group ${
+              className={`flex min-h-11 items-center gap-3.5 py-3 rounded-xl text-sm font-medium text-red-500/80 hover:bg-red-50 hover:text-red-600 transition-colors w-full group ${
                 isCollapsed ? "lg:justify-center px-0" : "px-3.5"
               }`}
             >
@@ -175,7 +188,7 @@ function AdminLayout() {
             >
               <Link
                 to="/"
-                className="text-xs text-mute hover:text-gold transition-colors font-medium"
+                className="inline-flex min-h-10 items-center text-xs text-mute hover:text-gold transition-colors font-medium"
               >
                 Return to Storefront
               </Link>
@@ -185,9 +198,9 @@ function AdminLayout() {
 
         {/* Main Content */}
         <main
-          className={`flex-1 flex flex-col min-h-screen transition-all duration-300 ease-[cubic-bezier(0.4,0,0.2,1)] lg:pl-0 pt-16 lg:pt-0 ${isCollapsed ? "lg:ml-[88px]" : "lg:ml-72"}`}
+          className={`min-w-0 flex-1 flex flex-col min-h-screen transition-all duration-300 ease-[cubic-bezier(0.4,0,0.2,1)] lg:pl-0 pt-16 lg:pt-0 ${isCollapsed ? "lg:ml-[88px]" : "lg:ml-72"}`}
         >
-          <div className="flex-1 p-4 sm:p-6 lg:p-10 w-full max-w-full overflow-x-hidden">
+          <div className="min-w-0 flex-1 p-4 sm:p-6 lg:p-10 w-full max-w-full overflow-x-clip">
             <Outlet />
           </div>
           <footer className="py-6 px-8 text-center text-sm text-mute">

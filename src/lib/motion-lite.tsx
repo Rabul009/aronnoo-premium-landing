@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components -- This compatibility module exports a component proxy and companion transition component. */
 import { Fragment, forwardRef, type ElementType, type ReactNode } from "react";
 
 const MOTION_ONLY_PROPS = new Set([

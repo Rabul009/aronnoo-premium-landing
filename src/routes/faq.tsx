@@ -14,6 +14,7 @@ export const Route = createFileRoute("/faq")({
       },
       { property: "og:title", content: "FAQ | Aronnoo Store" },
     ],
+    links: [{ rel: "canonical", href: "https://aronnoo.store/faq" }],
   }),
   component: FAQPage,
 });
@@ -78,9 +79,9 @@ function FAQPage() {
   const [openQ, setOpenQ] = useState<string | null>("0-0");
 
   return (
-    <div className="bg-cream min-h-screen pb-32">
+    <div className="bg-cream min-h-screen pb-20 sm:pb-32">
       {/* Hero Banner */}
-      <div className="relative bg-cocoa-deep text-cream py-24 px-4 text-center overflow-hidden">
+      <div className="relative bg-cocoa-deep text-cream py-16 sm:py-24 px-4 text-center overflow-hidden">
         <div className="absolute inset-0 opacity-20 bg-[radial-gradient(circle_at_center,_var(--tw-gradient-stops))] from-gold via-transparent to-transparent" />
         <motion.div
           initial={{ opacity: 0, y: 20 }}
@@ -92,13 +93,13 @@ function FAQPage() {
             <MessageCircleQuestion className="w-8 h-8 text-gold" />
           </div>
           <h1 className="font-display text-4xl sm:text-5xl lg:text-6xl mb-4">How can we help?</h1>
-          <p className="text-lg text-cream/80 font-light">
+          <p className="text-base sm:text-lg text-cream/80 font-light">
             Find answers to common questions about our products, shipping, returns, and more.
           </p>
         </motion.div>
       </div>
 
-      <div className="mx-auto max-w-4xl px-4 py-16 lg:px-8 -mt-10 relative z-20">
+      <div className="mx-auto max-w-4xl px-4 py-10 sm:py-16 lg:px-8 -mt-10 relative z-20">
         <motion.div
           variants={staggerContainer}
           initial="initial"
@@ -109,9 +110,9 @@ function FAQPage() {
             <motion.div
               variants={fadeInUp}
               key={idx}
-              className="bg-white rounded-[2rem] p-8 sm:p-10 shadow-sm border border-border/50"
+              className="bg-white rounded-3xl sm:rounded-[2rem] p-5 sm:p-10 shadow-sm border border-border/50"
             >
-              <h2 className="font-display text-2xl sm:text-3xl text-ink mb-8 flex items-center gap-4">
+              <h2 className="font-display text-xl sm:text-3xl text-ink mb-6 sm:mb-8 flex items-center gap-3 sm:gap-4">
                 <span className="w-8 h-px bg-gold"></span>
                 {section.category}
               </h2>
@@ -127,7 +128,7 @@ function FAQPage() {
                       <button
                         onClick={() => setOpenQ(isOpen ? null : id)}
                         aria-expanded={isOpen}
-                        className="flex w-full items-center justify-between p-6 text-left"
+                        className="flex min-h-14 w-full items-center justify-between p-4 sm:p-6 text-left"
                       >
                         <span
                           className={`font-semibold text-base sm:text-lg transition-colors ${isOpen ? "text-cocoa-deep" : "text-ink hover:text-cocoa"}`}
@@ -151,7 +152,7 @@ function FAQPage() {
                             transition={{ duration: 0.3, ease: "easeInOut" }}
                             className="overflow-hidden"
                           >
-                            <div className="px-6 pb-6 pt-0 text-mute leading-relaxed text-sm sm:text-base">
+                            <div className="px-4 sm:px-6 pb-5 sm:pb-6 pt-0 text-mute leading-relaxed text-sm sm:text-base">
                               <div className="h-px w-full bg-border/50 mb-4"></div>
                               {faq.a}
                             </div>
@@ -172,14 +173,14 @@ function FAQPage() {
           whileInView={{ opacity: 1, y: 0 }}
           viewport={{ once: true }}
           transition={{ duration: 0.6, delay: 0.2 }}
-          className="mt-16 bg-gradient-to-br from-cream-dark to-beige rounded-[2.5rem] p-10 sm:p-12 text-center border border-border relative overflow-hidden"
+          className="mt-12 sm:mt-16 bg-gradient-to-br from-cream-dark to-beige rounded-3xl sm:rounded-[2.5rem] p-6 sm:p-12 text-center border border-border relative overflow-hidden"
         >
           <div className="absolute top-0 right-0 w-64 h-64 bg-gold/10 rounded-full blur-3xl -translate-y-1/2 translate-x-1/2"></div>
           <div className="relative z-10">
             <h3 className="font-display text-3xl sm:text-4xl text-ink mb-4">
               Still have questions?
             </h3>
-            <p className="text-lg text-mute mb-10 max-w-xl mx-auto font-light">
+            <p className="text-base sm:text-lg text-mute mb-8 sm:mb-10 max-w-xl mx-auto font-light">
               Our dedicated customer care team is always here to help you with any inquiries you
               might have.
             </p>

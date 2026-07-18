@@ -1,6 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { Mail, Phone, MapPin, Instagram, Twitter, Facebook, Send, CheckCircle } from "lucide-react";
 import { useState } from "react";
+import { submitContactMessage } from "../lib/contact.server";
+import { trackEvent } from "../lib/tracking";
 
 export const Route = createFileRoute("/contact")({
   head: () => ({
@@ -13,6 +15,7 @@ export const Route = createFileRoute("/contact")({
       },
       { property: "og:title", content: "Contact Us | Aronnoo Store" },
     ],
+    links: [{ rel: "canonical", href: "https://aronnoo.store/contact" }],
   }),
   component: ContactPage,
 });
@@ -20,21 +23,49 @@ export const Route = createFileRoute("/contact")({
 function ContactPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
+  const [submitError, setSubmitError] = useState("");
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setIsSubmitting(true);
-    // Simulate network request
-    setTimeout(() => {
-      setIsSubmitting(false);
+    setSubmitError("");
+
+    const form = e.currentTarget;
+    const formData = new FormData(form);
+    const payload = {
+      firstName: String(formData.get("firstName") || ""),
+      lastName: String(formData.get("lastName") || ""),
+      email: String(formData.get("email") || ""),
+      subject: String(formData.get("subject") || ""),
+      message: String(formData.get("message") || ""),
+      website: String(formData.get("website") || ""),
+    };
+
+    try {
+      const result = await submitContactMessage({ data: payload });
+      if (!result.success) throw new Error(result.error || "Message could not be sent.");
+      void trackEvent({
+        eventName: "Lead",
+        userData: {
+          em: payload.email,
+          fn: payload.firstName,
+          ln: payload.lastName,
+        },
+      }).catch(() => undefined);
+      form.reset();
       setIsSuccess(true);
-    }, 1500);
+    } catch (error) {
+      setSubmitError(error instanceof Error ? error.message : "Message could not be sent.");
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
     <div className="bg-cream min-h-screen pb-24">
       {/* Premium Hero Section */}
-      <div className="bg-gradient-to-br from-cocoa-deep to-cocoa text-cream py-20 px-4 text-center relative overflow-hidden">
+      <div className="bg-gradient-to-br from-cocoa-deep to-cocoa text-cream py-14 sm:py-20 px-4 text-center relative overflow-hidden">
         <div className="absolute inset-0 opacity-20 bg-[radial-gradient(circle_at_top,_var(--tw-gradient-stops))] from-gold via-transparent to-transparent" />
         <div className="absolute inset-0 opacity-15 [background:radial-gradient(circle_at_20%_20%,rgba(212,175,55,0.45),transparent_28%),radial-gradient(circle_at_80%_0%,rgba(255,255,255,0.18),transparent_24%)]" />
         <div className="relative z-10">
@@ -48,12 +79,12 @@ function ContactPage() {
         </div>
       </div>
 
-      <div className="mx-auto max-w-7xl px-4 py-12 lg:px-8 -mt-8 relative z-20">
+      <div className="mx-auto max-w-7xl px-4 py-8 sm:py-12 lg:px-8 -mt-8 relative z-20">
         {/* Responsive Grid with Mobile Reordering (order-last on form so info is first on mobile) */}
         <div className="flex flex-col lg:flex-row gap-8 lg:gap-12">
           {/* Contact Information Card */}
-          <div className="lg:w-[450px] shrink-0 bg-white p-8 sm:p-10 rounded-3xl shadow-xl shadow-cocoa/5 border border-border/50 h-fit relative overflow-hidden">
-            <div className="absolute top-0 right-0 w-32 h-32 bg-gold/10 rounded-bl-full -mr-8 -mt-8" />
+          <div className="lg:w-[450px] shrink-0 bg-white p-5 sm:p-10 rounded-3xl shadow-xl shadow-cocoa/5 border border-border/50 h-fit relative overflow-hidden">
+            <div className="absolute right-0 top-0 h-24 w-24 rounded-bl-full bg-gold/10 sm:h-32 sm:w-32" />
 
             <h3 className="font-display text-3xl text-ink mb-2">Get in Touch</h3>
             <p className="text-mute text-sm mb-10 max-w-[280px]">
@@ -123,36 +154,36 @@ function ContactPage() {
                 Connect With Us
               </h4>
               <div className="flex items-center gap-3">
-                <span
-                  role="link"
+                <button
+                  type="button"
                   aria-label="Instagram"
                   onClick={(e) => e.preventDefault()}
-                  className="grid h-10 w-10 place-items-center rounded-full bg-cream text-cocoa hover:bg-gold hover:text-white transition-all duration-300 transform hover:-translate-y-1 cursor-pointer"
+                  className="grid h-11 w-11 place-items-center rounded-full bg-cream text-cocoa hover:bg-gold hover:text-white transition-all duration-300 transform hover:-translate-y-1 cursor-pointer"
                 >
                   <Instagram className="h-4 w-4" />
-                </span>
-                <span
-                  role="link"
+                </button>
+                <button
+                  type="button"
                   aria-label="Twitter"
                   onClick={(e) => e.preventDefault()}
-                  className="grid h-10 w-10 place-items-center rounded-full bg-cream text-cocoa hover:bg-gold hover:text-white transition-all duration-300 transform hover:-translate-y-1 cursor-pointer"
+                  className="grid h-11 w-11 place-items-center rounded-full bg-cream text-cocoa hover:bg-gold hover:text-white transition-all duration-300 transform hover:-translate-y-1 cursor-pointer"
                 >
                   <Twitter className="h-4 w-4" />
-                </span>
-                <span
-                  role="link"
+                </button>
+                <button
+                  type="button"
                   aria-label="Facebook"
                   onClick={(e) => e.preventDefault()}
-                  className="grid h-10 w-10 place-items-center rounded-full bg-cream text-cocoa hover:bg-gold hover:text-white transition-all duration-300 transform hover:-translate-y-1 cursor-pointer"
+                  className="grid h-11 w-11 place-items-center rounded-full bg-cream text-cocoa hover:bg-gold hover:text-white transition-all duration-300 transform hover:-translate-y-1 cursor-pointer"
                 >
                   <Facebook className="h-4 w-4" />
-                </span>
+                </button>
               </div>
             </div>
           </div>
 
           {/* Contact Form */}
-          <div className="flex-1 bg-white p-8 sm:p-10 rounded-3xl shadow-xl shadow-cocoa/5 border border-border/50 order-last lg:order-none">
+          <div className="flex-1 bg-white p-5 sm:p-10 rounded-3xl shadow-xl shadow-cocoa/5 border border-border/50 order-last lg:order-none">
             <h2 className="font-display text-2xl sm:text-3xl text-ink mb-2">Send us a Message</h2>
             <p className="text-mute mb-8 text-sm">
               Fill out the form below and our customer care team will get back to you within 24
@@ -178,6 +209,22 @@ function ContactPage() {
               </div>
             ) : (
               <form className="space-y-6" onSubmit={handleSubmit}>
+                <input
+                  type="text"
+                  name="website"
+                  tabIndex={-1}
+                  autoComplete="off"
+                  className="sr-only"
+                  aria-hidden="true"
+                />
+                {submitError && (
+                  <div
+                    role="alert"
+                    className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+                  >
+                    {submitError}
+                  </div>
+                )}
                 <div className="grid gap-6 sm:grid-cols-2">
                   <div className="space-y-1.5">
                     <label className="text-xs font-semibold text-mute ml-1 uppercase tracking-wider">
@@ -185,9 +232,11 @@ function ContactPage() {
                     </label>
                     <input
                       type="text"
+                      name="firstName"
                       required
+                      maxLength={100}
                       placeholder="John"
-                      className="w-full rounded-xl border border-border bg-cream/30 px-4 py-3.5 text-sm transition-all focus:border-gold focus:bg-white focus:outline-none focus:ring-4 focus:ring-gold/10"
+                      className="min-h-12 w-full rounded-xl border border-border bg-cream/30 px-4 text-sm transition-all focus:border-gold focus:bg-white focus:outline-none focus:ring-4 focus:ring-gold/10"
                     />
                   </div>
                   <div className="space-y-1.5">
@@ -196,9 +245,11 @@ function ContactPage() {
                     </label>
                     <input
                       type="text"
+                      name="lastName"
                       required
+                      maxLength={100}
                       placeholder="Doe"
-                      className="w-full rounded-xl border border-border bg-cream/30 px-4 py-3.5 text-sm transition-all focus:border-gold focus:bg-white focus:outline-none focus:ring-4 focus:ring-gold/10"
+                      className="min-h-12 w-full rounded-xl border border-border bg-cream/30 px-4 text-sm transition-all focus:border-gold focus:bg-white focus:outline-none focus:ring-4 focus:ring-gold/10"
                     />
                   </div>
                 </div>
@@ -209,9 +260,11 @@ function ContactPage() {
                   </label>
                   <input
                     type="email"
+                    name="email"
                     required
+                    maxLength={254}
                     placeholder="john@example.com"
-                    className="w-full rounded-xl border border-border bg-cream/30 px-4 py-3.5 text-sm transition-all focus:border-gold focus:bg-white focus:outline-none focus:ring-4 focus:ring-gold/10"
+                    className="min-h-12 w-full rounded-xl border border-border bg-cream/30 px-4 text-sm transition-all focus:border-gold focus:bg-white focus:outline-none focus:ring-4 focus:ring-gold/10"
                   />
                 </div>
 
@@ -221,8 +274,10 @@ function ContactPage() {
                   </label>
                   <input
                     type="text"
+                    name="subject"
+                    maxLength={160}
                     placeholder="How can we help you?"
-                    className="w-full rounded-xl border border-border bg-cream/30 px-4 py-3.5 text-sm transition-all focus:border-gold focus:bg-white focus:outline-none focus:ring-4 focus:ring-gold/10"
+                    className="min-h-12 w-full rounded-xl border border-border bg-cream/30 px-4 text-sm transition-all focus:border-gold focus:bg-white focus:outline-none focus:ring-4 focus:ring-gold/10"
                   />
                 </div>
 
@@ -231,8 +286,11 @@ function ContactPage() {
                     Message <span className="text-red-500">*</span>
                   </label>
                   <textarea
+                    name="message"
                     rows={5}
                     required
+                    minLength={10}
+                    maxLength={5000}
                     placeholder="Write your message here..."
                     className="w-full rounded-xl border border-border bg-cream/30 px-4 py-3.5 text-sm transition-all focus:border-gold focus:bg-white focus:outline-none focus:ring-4 focus:ring-gold/10 resize-none"
                   ></textarea>

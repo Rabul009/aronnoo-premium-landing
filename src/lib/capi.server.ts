@@ -1,10 +1,28 @@
 import { createServerFn } from "@tanstack/react-start";
-import { getErrorMessage } from "./utils";
+import { getRequestHeader, getRequestIP, getRequestUrl } from "@tanstack/react-start/server";
+import { getAppOrigin, getDatabaseUrl, getOptionalServerEnv, requireServerEnv } from "./env.server";
+import {
+  assertAdmin,
+  assertTrustedRequestOrigin,
+  checkRateLimit,
+  getRequestIdentity,
+  logServerError,
+  publicError,
+  safeClientError,
+  validateBoundedString,
+} from "./security.server";
 
-// Connection string resolution moved inside handlers to support dynamic dotenv fallback
-
-const SECRET_KEY = "meta_capi_secret_key_aronnoo_2026";
 const TOKEN_MASK = "********";
+const ALLOWED_CAPI_EVENTS = new Set([
+  "PageView",
+  "ViewContent",
+  "Search",
+  "AddToCart",
+  "InitiateCheckout",
+  "Purchase",
+  "Lead",
+  "CompleteRegistration",
+]);
 
 type CapiCustomData = {
   currency?: string;
@@ -22,9 +40,160 @@ type MetaApiResponse = {
   [key: string]: unknown;
 };
 
+async function createPgClient() {
+  const pg = (await import("pg")).default;
+  const client = new pg.Client({ connectionString: await getDatabaseUrl() });
+  await client.connect();
+  return client;
+}
+
+function sanitizePixelIds(raw: string) {
+  return raw
+    .split(",")
+    .map((id) => id.trim())
+    .filter((id) => /^\d{8,32}$/.test(id));
+}
+
+function sanitizeCapiTokens(raw: string) {
+  return raw
+    .split(",")
+    .map((token) => token.trim())
+    .filter((token) => token.length >= 20 && !/[\s<>"']/.test(token));
+}
+
+function normalizeTextForHash(value: string | undefined, maxLength = 256) {
+  if (!value) return undefined;
+  const normalized = value
+    .normalize("NFKC")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .slice(0, maxLength);
+  return normalized || undefined;
+}
+
+function normalizeEmailForHash(value: string | undefined) {
+  const email = normalizeTextForHash(value, 254);
+  return email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : undefined;
+}
+
+function normalizePhoneForHash(value: string | undefined) {
+  if (!value) return undefined;
+  let digits = value.replace(/\D/g, "");
+  if (/^01[3-9]\d{8}$/.test(digits)) digits = `88${digits}`;
+  else if (/^1[3-9]\d{8}$/.test(digits)) digits = `880${digits}`;
+  return /^8801[3-9]\d{8}$/.test(digits) ? digits : undefined;
+}
+
+function sanitizeCustomData(value: CapiCustomData | undefined) {
+  if (!value || typeof value !== "object") return {};
+  const result: Record<string, unknown> = {};
+  if (typeof value.currency === "string" && /^[A-Z]{3}$/.test(value.currency)) {
+    result.currency = value.currency;
+  }
+  if (Number.isFinite(Number(value.value)) && Number(value.value) >= 0) {
+    result.value = Math.min(100_000_000, Number(value.value));
+  }
+  if (Array.isArray(value.content_ids)) {
+    result.content_ids = value.content_ids
+      .slice(0, 100)
+      .map((id) => String(id).trim().slice(0, 128))
+      .filter(Boolean);
+  }
+  if (Array.isArray(value.contents)) {
+    result.contents = value.contents.slice(0, 100).flatMap((entry) => {
+      if (!entry || typeof entry !== "object") return [];
+      const id = String(entry.id || "")
+        .trim()
+        .slice(0, 128);
+      const quantity = Number(entry.quantity);
+      if (!id || !Number.isInteger(quantity) || quantity < 1 || quantity > 999) return [];
+      return [{ id, quantity }];
+    });
+  }
+  for (const key of ["content_type", "content_name", "content_category", "order_id"] as const) {
+    if (typeof value[key] === "string") result[key] = value[key].trim().slice(0, 200);
+  }
+  if (typeof value.search_string === "string") {
+    result.search_string = value.search_string.trim().slice(0, 200);
+  }
+  for (const key of ["quantity", "num_items"] as const) {
+    const amount = Number(value[key]);
+    if (Number.isInteger(amount) && amount >= 0 && amount <= 10_000) result[key] = amount;
+  }
+  return result;
+}
+
+async function hashNormalized(value: string | undefined) {
+  if (!value) return undefined;
+  const crypto = (await import("crypto")).default;
+  return crypto.createHash("sha256").update(value).digest("hex");
+}
+
+async function sendMetaRequest(
+  pixelId: string,
+  token: string,
+  eventPayload: Record<string, unknown>,
+) {
+  const configuredVersion = (await getOptionalServerEnv("META_GRAPH_API_VERSION")) || "v25.0";
+  const apiVersion = /^v\d{1,2}\.\d$/.test(configuredVersion) ? configuredVersion : "v25.0";
+  const url = `https://graph.facebook.com/${apiVersion}/${pixelId}/events`;
+  let lastError = "Meta API request failed.";
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8_000);
+    try {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...eventPayload, access_token: token }),
+        signal: controller.signal,
+      });
+      const json = (await response.json().catch(() => ({}))) as MetaApiResponse;
+      if (response.ok) return { response, json };
+      lastError = json.error?.message || `Meta API returned ${response.status}.`;
+      if (response.status !== 429 && response.status < 500) break;
+    } catch (error) {
+      lastError =
+        error instanceof Error && error.name === "AbortError"
+          ? "Meta API timed out."
+          : "Meta API request failed.";
+    } finally {
+      clearTimeout(timeout);
+    }
+    if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 250 * 2 ** attempt));
+  }
+
+  throw new Error(lastError);
+}
+
+async function assertAllowedEventOrigin(eventSourceUrl: string) {
+  let eventUrl: URL;
+  try {
+    eventUrl = new URL(eventSourceUrl);
+  } catch {
+    throw publicError("Invalid event source URL.");
+  }
+
+  await assertTrustedRequestOrigin();
+
+  const configuredOrigin = await getAppOrigin();
+  const requestOrigin = getRequestUrl({
+    xForwardedHost: true,
+    xForwardedProto: true,
+  }).origin;
+  const allowedOrigins = new Set([requestOrigin, configuredOrigin].filter(Boolean));
+
+  if (!allowedOrigins.has(eventUrl.origin)) {
+    throw publicError("Event source origin is not allowed.");
+  }
+}
+
 export const saveMetaSettings = createServerFn({ method: "POST" })
   .validator(
     (d: {
+      authToken?: string;
       pixelEnabled: boolean;
       pixelId: string;
       capiEnabled: boolean;
@@ -34,88 +203,118 @@ export const saveMetaSettings = createServerFn({ method: "POST" })
       debugLogging: boolean;
     }) => d,
   )
-  .handler(async ({ data: payload }): Promise<{ success: boolean }> => {
-    let connectionString =
-      process.env.DATABASE_URL ||
-      process.env.DB_URL ||
-      (process.env.VITE_SUPABASE_URL
-        ? process.env.VITE_SUPABASE_URL.replace("https://", "postgres://postgres.").replace(
-            ".supabase.co",
-            ":6543/postgres",
-          )
-        : undefined);
-
-    if (!connectionString) {
-      try {
-        const dotenv = await import("dotenv");
-        dotenv.config();
-        connectionString = process.env.DATABASE_URL || process.env.DB_URL;
-      } catch (e) {
-        // Ignored
-      }
-    }
-
-    const pg = (await import("pg")).default;
-    const { Client } = pg;
-    const client = new Client({ connectionString });
-
+  .handler(async ({ data: payload }): Promise<{ success: boolean; error?: string }> => {
     try {
-      await client.connect();
+      const admin = await assertAdmin(payload.authToken);
+      await checkRateLimit(getRequestIdentity("save-meta-settings", admin.token), 20, 60_000);
 
-      // Check if token needs updating (not masked).
-      const isMasked = payload.capiToken === TOKEN_MASK || payload.capiToken === "";
+      const encryptionKey = await requireServerEnv("META_CAPI_ENCRYPTION_KEY");
+      const client = await createPgClient();
 
-      let tokenSql = "";
-      const values: Array<string | boolean> = [
-        payload.pixelEnabled,
-        payload.pixelId,
-        payload.capiEnabled,
-        payload.testEventCode,
-        payload.advancedMatching,
-        payload.debugLogging,
-      ];
+      try {
+        const rawPixelIds = payload.pixelId
+          .split(",")
+          .map((id) => id.trim())
+          .filter(Boolean);
+        const sanitizedPixelIds = sanitizePixelIds(payload.pixelId).slice(0, 5);
+        const pixelIds = sanitizedPixelIds.join(", ");
+        const isMasked = payload.capiToken === TOKEN_MASK || payload.capiToken === "";
+        const rawTokens = payload.capiToken
+          .split(",")
+          .map((token) => token.trim())
+          .filter(Boolean);
+        const sanitizedTokens = isMasked ? [] : sanitizeCapiTokens(payload.capiToken).slice(0, 5);
+        const capiTokens = sanitizedTokens.join(", ");
+        const testEventCode = payload.testEventCode.trim();
 
-      if (!isMasked && payload.capiToken) {
-        tokenSql = `, meta_capi_token = pgp_sym_encrypt($7, '${SECRET_KEY}')`;
-        values.push(payload.capiToken);
-      } else if (payload.capiToken === "") {
-        tokenSql = ", meta_capi_token = NULL";
+        if (rawPixelIds.length !== sanitizedPixelIds.length || rawPixelIds.length > 5) {
+          return { success: false, error: "Pixel ID must contain only numeric Meta Pixel IDs." };
+        }
+        if ((payload.pixelEnabled || payload.capiEnabled) && !pixelIds) {
+          return { success: false, error: "At least one valid Pixel ID is required." };
+        }
+        if (!isMasked && rawTokens.length !== sanitizedTokens.length) {
+          return { success: false, error: "One or more CAPI access tokens are invalid." };
+        }
+        if (sanitizedTokens.length > 1 && sanitizedTokens.length !== sanitizedPixelIds.length) {
+          return {
+            success: false,
+            error: "Provide one CAPI token or one token for every configured Pixel ID.",
+          };
+        }
+        if (testEventCode && !/^[A-Za-z0-9_-]{1,128}$/.test(testEventCode)) {
+          return { success: false, error: "Meta test event code is invalid." };
+        }
+
+        let tokenSql = "";
+        const values: Array<string | boolean> = [
+          Boolean(payload.pixelEnabled),
+          pixelIds,
+          Boolean(payload.capiEnabled),
+          testEventCode,
+          Boolean(payload.advancedMatching),
+          Boolean(payload.debugLogging),
+        ];
+
+        if (!isMasked && capiTokens) {
+          tokenSql = ", meta_capi_token = pgp_sym_encrypt($7, $8)";
+          values.push(capiTokens, encryptionKey);
+        } else if (payload.capiToken === "") {
+          tokenSql = ", meta_capi_token = NULL";
+        }
+
+        const checkRes = await client.query(
+          "SELECT id, (meta_capi_token IS NOT NULL) AS has_capi_token FROM public.store_settings LIMIT 1",
+        );
+        if (
+          payload.capiEnabled &&
+          !capiTokens &&
+          (!isMasked || !checkRes.rows[0]?.has_capi_token)
+        ) {
+          return { success: false, error: "A CAPI access token is required." };
+        }
+        if (checkRes.rowCount === 0) {
+          await client.query(
+            `
+              INSERT INTO public.store_settings (
+                meta_pixel_enabled,
+                meta_pixel_id,
+                meta_capi_enabled,
+                meta_test_event_code,
+                meta_advanced_matching,
+                meta_debug_logging
+                ${!isMasked && capiTokens ? ", meta_capi_token" : ""}
+              ) VALUES (
+                $1, $2, $3, $4, $5, $6
+                ${!isMasked && capiTokens ? ", pgp_sym_encrypt($7, $8)" : ""}
+              )
+            `,
+            values,
+          );
+        } else {
+          await client.query(
+            `
+              UPDATE public.store_settings SET
+                meta_pixel_enabled = $1,
+                meta_pixel_id = $2,
+                meta_capi_enabled = $3,
+                meta_test_event_code = $4,
+                meta_advanced_matching = $5,
+                meta_debug_logging = $6
+                ${tokenSql},
+                updated_at = CURRENT_TIMESTAMP
+            `,
+            values,
+          );
+        }
+
+        return { success: true };
+      } finally {
+        await client.end();
       }
-
-      const checkRes = await client.query("SELECT id FROM store_settings LIMIT 1");
-      if (checkRes.rowCount === 0) {
-        const insertSql = `
-          INSERT INTO store_settings (
-            meta_pixel_enabled,
-            meta_pixel_id,
-            meta_capi_enabled,
-            meta_test_event_code,
-            meta_advanced_matching,
-            meta_debug_logging
-            ${!isMasked && payload.capiToken ? ", meta_capi_token" : ""}
-          ) VALUES ($1, $2, $3, $4, $5, $6 ${!isMasked && payload.capiToken ? `, pgp_sym_encrypt($7, '${SECRET_KEY}')` : ""})
-        `;
-        await client.query(insertSql, values);
-      } else {
-        const updateSql = `
-          UPDATE store_settings SET
-            meta_pixel_enabled = $1,
-            meta_pixel_id = $2,
-            meta_capi_enabled = $3,
-            meta_test_event_code = $4,
-            meta_advanced_matching = $5,
-            meta_debug_logging = $6
-            ${tokenSql}
-        `;
-        await client.query(updateSql, values);
-      }
-
-      return { success: true };
-    } catch (err) {
-      console.error("Failed to save Meta settings:", err);
-      throw new Error(getErrorMessage(err, "Database error"));
-    } finally {
-      await client.end();
+    } catch (error) {
+      logServerError("Failed to save Meta settings", error);
+      return { success: false, error: safeClientError(error, "Meta settings could not be saved.") };
     }
   });
 
@@ -125,7 +324,6 @@ export const sendCapiEvent = createServerFn({ method: "POST" })
       eventName: string;
       eventId: string;
       eventSourceUrl: string;
-      clientIp?: string;
       userAgent?: string;
       fbp?: string;
       fbc?: string;
@@ -143,140 +341,135 @@ export const sendCapiEvent = createServerFn({ method: "POST" })
     }) => d,
   )
   .handler(async ({ data: payload }) => {
-    let connectionString =
-      process.env.DATABASE_URL ||
-      process.env.DB_URL ||
-      (process.env.VITE_SUPABASE_URL
-        ? process.env.VITE_SUPABASE_URL.replace("https://", "postgres://postgres.").replace(
-            ".supabase.co",
-            ":6543/postgres",
-          )
-        : undefined);
-
-    if (!connectionString) {
-      try {
-        const dotenv = await import("dotenv");
-        dotenv.config();
-        connectionString = process.env.DATABASE_URL || process.env.DB_URL;
-      } catch (e) {
-        // Ignored
-      }
-    }
-
-    const pg = (await import("pg")).default;
-    const crypto = (await import("crypto")).default;
-
-    function hashData(value: string | undefined | null) {
-      if (!value) return undefined;
-      return crypto.createHash("sha256").update(value.trim().toLowerCase()).digest("hex");
-    }
-
-    const { Client } = pg;
-    const client = new Client({ connectionString });
-
     try {
+      if (!ALLOWED_CAPI_EVENTS.has(payload.eventName)) {
+        throw publicError("Event is not allowed.");
+      }
+
+      const eventId = validateBoundedString(payload.eventId, "Event ID", 8, 128);
+      if (!/^[A-Za-z0-9._:-]+$/.test(eventId)) throw publicError("Event ID is invalid.");
+      validateBoundedString(payload.eventSourceUrl, "Event source URL", 8, 2048);
+
+      await assertAllowedEventOrigin(payload.eventSourceUrl);
+      await checkRateLimit(getRequestIdentity("capi-event"), 120, 60_000);
+
+      const encryptionKey = await requireServerEnv("META_CAPI_ENCRYPTION_KEY");
+      const pg = (await import("pg")).default;
+
+      const client = new pg.Client({ connectionString: await getDatabaseUrl() });
       await client.connect();
 
-      const res = await client.query(`
-        SELECT
-          meta_pixel_id,
-          meta_capi_enabled,
-          meta_advanced_matching,
-          meta_test_event_code,
-          meta_debug_logging,
-          CASE
-            WHEN meta_capi_token IS NOT NULL THEN pgp_sym_decrypt(meta_capi_token, '${SECRET_KEY}')
-            ELSE NULL
-          END AS capi_token
-        FROM store_settings
-        LIMIT 1
-      `);
+      try {
+        const res = await client.query(
+          `
+            SELECT
+              meta_pixel_id,
+              meta_capi_enabled,
+              meta_advanced_matching,
+              meta_test_event_code,
+              meta_debug_logging,
+              CASE
+                WHEN meta_capi_token IS NOT NULL THEN pgp_sym_decrypt(meta_capi_token, $1)
+                ELSE NULL
+              END AS capi_token
+            FROM public.store_settings
+            LIMIT 1
+          `,
+          [encryptionKey],
+        );
 
-      const settings = res.rows[0];
+        const settings = res.rows[0];
+        if (
+          !settings ||
+          !settings.meta_capi_enabled ||
+          !settings.capi_token ||
+          !settings.meta_pixel_id
+        ) {
+          return { success: false, reason: "CAPI is not enabled" };
+        }
 
-      if (
-        !settings ||
-        !settings.meta_capi_enabled ||
-        !settings.capi_token ||
-        !settings.meta_pixel_id
-      ) {
-        return { success: false, reason: "CAPI not enabled or missing credentials" };
-      }
+        const pixelIds = sanitizePixelIds(settings.meta_pixel_id);
+        const tokens = sanitizeCapiTokens(settings.capi_token);
+        if (!pixelIds.length || !tokens.length) {
+          return { success: false, reason: "CAPI credentials are not configured" };
+        }
 
-      const { eventName, eventId, eventSourceUrl, userData, customData } = payload;
+        const metaUserData: Record<string, string | string[]> = {};
+        const requestIp = getRequestIP({ xForwardedFor: true });
+        const userAgent = getRequestHeader("user-agent") || payload.userAgent?.slice(0, 512);
+        if (requestIp) metaUserData.client_ip_address = requestIp;
+        if (userAgent) metaUserData.client_user_agent = userAgent;
 
-      const metaUserData: Record<string, string | string[]> = {
-        client_ip_address: payload.clientIp || "0.0.0.0",
-        client_user_agent: payload.userAgent || "Unknown",
-      };
+        if (/^fb\.\d+\.\d+\.[A-Za-z0-9._-]{1,200}$/.test(payload.fbp || "")) {
+          metaUserData.fbp = payload.fbp as string;
+        }
+        if (/^fb\.\d+\.\d+\.[A-Za-z0-9._-]{1,200}$/.test(payload.fbc || "")) {
+          metaUserData.fbc = payload.fbc as string;
+        }
 
-      if (payload.fbp) metaUserData.fbp = payload.fbp;
-      if (payload.fbc) metaUserData.fbc = payload.fbc;
-
-      if (settings.meta_advanced_matching && userData) {
-        if (userData.em) metaUserData.em = [hashData(userData.em) as string];
-        if (userData.ph) metaUserData.ph = [hashData(userData.ph) as string];
-        if (userData.fn) metaUserData.fn = [hashData(userData.fn) as string];
-        if (userData.ln) metaUserData.ln = [hashData(userData.ln) as string];
-        if (userData.ct) metaUserData.ct = [hashData(userData.ct) as string];
-        if (userData.st) metaUserData.st = [hashData(userData.st) as string];
-        if (userData.country) metaUserData.country = [hashData(userData.country) as string];
-        if (userData.zp) metaUserData.zp = [hashData(userData.zp) as string];
-      }
-
-      const eventPayload = {
-        data: [
-          {
-            event_name: eventName,
-            event_time: Math.floor(Date.now() / 1000),
-            action_source: "website",
-            event_source_url: eventSourceUrl,
-            event_id: eventId,
-            user_data: metaUserData,
-            custom_data: customData || {},
-          },
-        ],
-        ...(settings.meta_test_event_code
-          ? { test_event_code: settings.meta_test_event_code }
-          : {}),
-      };
-
-      const pixelIds = settings.meta_pixel_id
-        .split(",")
-        .map((id: string) => id.trim())
-        .filter(Boolean);
-      const tokens = settings.capi_token
-        .split(",")
-        .map((t: string) => t.trim())
-        .filter(Boolean);
-
-      const fetchPromises = pixelIds.map((pixelId: string, idx: number) => {
-        const token = tokens[idx] || tokens[0]; // fallback to first token if only one is provided
-        const url = `https://graph.facebook.com/v20.0/${pixelId}/events?access_token=${token}`;
-
-        return fetch(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(eventPayload),
-        }).then(async (response) => {
-          const json = (await response.json()) as MetaApiResponse;
-          if (settings.meta_debug_logging) {
-            console.log(`[CAPI] ${eventName} (${eventId}) -> Pixel ${pixelId}:`, json);
+        if (settings.meta_advanced_matching && payload.userData) {
+          const normalized = {
+            em: normalizeEmailForHash(payload.userData.em),
+            ph: normalizePhoneForHash(payload.userData.ph),
+            fn: normalizeTextForHash(payload.userData.fn, 100),
+            ln: normalizeTextForHash(payload.userData.ln, 100),
+            ct: normalizeTextForHash(payload.userData.ct, 100),
+            st: normalizeTextForHash(payload.userData.st, 100),
+            country: normalizeTextForHash(payload.userData.country, 2),
+            zp: normalizeTextForHash(payload.userData.zp, 20)?.replace(/\s/g, ""),
+          };
+          for (const [key, value] of Object.entries(normalized)) {
+            const hashed = await hashNormalized(value);
+            if (hashed) metaUserData[key] = [hashed];
           }
-          if (!response.ok) {
-            throw new Error(json.error?.message || `Unknown Meta API error for pixel ${pixelId}`);
-          }
-          return true;
-        });
+        }
+
+        const eventPayload = {
+          data: [
+            {
+              event_name: payload.eventName,
+              event_time: Math.floor(Date.now() / 1000),
+              action_source: "website",
+              event_source_url: payload.eventSourceUrl,
+              event_id: eventId,
+              user_data: metaUserData,
+              custom_data: sanitizeCustomData(payload.customData),
+            },
+          ],
+          ...(settings.meta_test_event_code
+            ? { test_event_code: String(settings.meta_test_event_code).slice(0, 128) }
+            : {}),
+        };
+
+        await Promise.all(
+          pixelIds.map(async (pixelId: string, idx: number) => {
+            const token = tokens[idx] || tokens[0];
+            const { response } = await sendMetaRequest(pixelId, token, eventPayload);
+
+            if (settings.meta_debug_logging) {
+              console.info("[CAPI] event result", {
+                eventName: payload.eventName,
+                eventId,
+                pixelId,
+                ok: response.ok,
+                status: response.status,
+              });
+            }
+          }),
+        );
+
+        return { success: true as const };
+      } finally {
+        await client.end();
+      }
+    } catch (error) {
+      logServerError("[CAPI] Failed to send event", error, {
+        eventName: payload.eventName,
+        eventId: payload.eventId,
       });
-
-      await Promise.all(fetchPromises);
-
-      return { success: true as const };
-    } catch (err) {
-      console.error("[CAPI] Failed to send event:", err);
-      return { success: false, error: getErrorMessage(err, "CAPI request failed") };
-    } finally {
-      await client.end();
+      return {
+        success: false as const,
+        error: safeClientError(error, "CAPI request failed."),
+      };
     }
   });

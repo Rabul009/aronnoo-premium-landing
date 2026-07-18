@@ -5,6 +5,7 @@ import { Loader2, Plus, Trash2, Edit2, X, Search, Ticket, CalendarClock, Hash } 
 import { getErrorMessage } from "../../lib/utils";
 import { Pagination } from "../../components/ui/pagination";
 import { EmptyState } from "../../components/ui/EmptyState";
+import { toast } from "sonner";
 
 export const Route = createFileRoute("/admin/coupons")({
   component: AdminCoupons,
@@ -62,7 +63,7 @@ function AdminCoupons() {
         setCoupons(data as Coupon[]);
       }
     } catch (err) {
-      console.error("Failed to fetch coupons:", err);
+      console.error("Failed to fetch coupons");
     } finally {
       if (!isBackground) setLoading(false);
     }
@@ -75,8 +76,8 @@ function AdminCoupons() {
       if (error) throw error;
       fetchCoupons();
     } catch (err) {
-      console.error("Delete failed:", err);
-      alert(getErrorMessage(err, "Failed to delete coupon."));
+      console.error("Coupon deletion failed");
+      toast.error(getErrorMessage(err, "Failed to delete coupon."));
     }
   }
 
@@ -102,8 +103,8 @@ function AdminCoupons() {
       setIsModalOpen(false);
       fetchCoupons();
     } catch (err) {
-      console.error("Save failed:", err);
-      alert(getErrorMessage(err, "Failed to save coupon."));
+      console.error("Coupon save failed");
+      toast.error(getErrorMessage(err, "Failed to save coupon."));
     }
   }
 
@@ -169,7 +170,7 @@ function AdminCoupons() {
               placeholder="Search by coupon code..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="w-full pl-10 pr-4 py-2.5 bg-white border border-border rounded-xl text-sm focus:outline-none focus:border-gold focus:ring-4 focus:ring-gold/10 transition-all shadow-sm max-w-md uppercase"
+              className="min-h-11 w-full pl-10 pr-4 bg-white border border-border rounded-xl text-sm focus:outline-none focus:border-gold focus:ring-4 focus:ring-gold/10 transition-all shadow-sm max-w-md uppercase"
             />
           </div>
         </div>
@@ -222,13 +223,14 @@ function AdminCoupons() {
                       setForm(c);
                       setIsModalOpen(true);
                     }}
-                    className="flex-1 flex items-center justify-center gap-2 px-4 py-2 bg-slate-100 text-ink rounded-lg text-sm font-semibold hover:bg-slate-200 transition-colors"
+                    className="flex-1 flex min-h-11 items-center justify-center gap-2 px-4 bg-slate-100 text-ink rounded-lg text-sm font-semibold hover:bg-slate-200 transition-colors"
                   >
                     <Edit2 className="h-4 w-4" /> Edit
                   </button>
                   <button
                     onClick={() => c.id && handleDelete(c.id)}
-                    className="flex items-center justify-center gap-2 px-4 py-2 bg-red-50 text-red-600 rounded-lg text-sm font-semibold hover:bg-red-100 transition-colors"
+                    className="flex min-h-11 items-center justify-center gap-2 px-4 bg-red-50 text-red-600 rounded-lg text-sm font-semibold hover:bg-red-100 transition-colors"
+                    aria-label={`Delete ${c.code}`}
                   >
                     <Trash2 className="h-4 w-4" />
                   </button>
@@ -292,14 +294,14 @@ function AdminCoupons() {
                         setForm(c);
                         setIsModalOpen(true);
                       }}
-                      className="p-2 text-mute hover:text-gold transition rounded-md hover:bg-gold/10"
+                      className="grid h-11 w-11 place-items-center text-mute hover:text-gold transition rounded-md hover:bg-gold/10"
                       title="Edit"
                     >
                       <Edit2 className="h-4 w-4" />
                     </button>
                     <button
                       onClick={() => c.id && handleDelete(c.id)}
-                      className="p-2 text-mute hover:text-red-500 transition rounded-md hover:bg-red-50"
+                      className="grid h-11 w-11 place-items-center text-mute hover:text-red-500 transition rounded-md hover:bg-red-50"
                       title="Delete"
                     >
                       <Trash2 className="h-4 w-4" />
@@ -370,7 +372,8 @@ function AdminCoupons() {
               </h2>
               <button
                 onClick={() => setIsModalOpen(false)}
-                className="p-2 text-mute hover:text-ink hover:bg-slate-100 rounded-full transition-colors"
+                className="grid h-11 w-11 place-items-center text-mute hover:text-ink hover:bg-slate-100 rounded-full transition-colors"
+                aria-label="Close coupon form"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -394,7 +397,7 @@ function AdminCoupons() {
                     />
                   </div>
 
-                  <div className="grid grid-cols-2 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <label className="text-xs font-bold text-mute uppercase tracking-wider mb-2 block">
                         Discount Type
@@ -443,7 +446,7 @@ function AdminCoupons() {
                 {/* Rules */}
                 <div className="pt-4 border-t border-border/50 space-y-4">
                   <h3 className="text-sm font-bold text-ink">Usage Rules</h3>
-                  <div className="grid grid-cols-2 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <label className="text-xs font-bold text-mute uppercase tracking-wider mb-2 block">
                         Min Spend (৳)
@@ -498,7 +501,7 @@ function AdminCoupons() {
               <button
                 type="submit"
                 form="coupon-form"
-                className="w-full py-3.5 bg-cocoa-deep text-cream text-sm font-bold rounded-xl hover:bg-cocoa active:scale-[0.98] transition-all shadow-sm flex items-center justify-center gap-2"
+                className="min-h-12 w-full bg-cocoa-deep text-cream text-sm font-bold rounded-xl hover:bg-cocoa active:scale-[0.98] transition-all shadow-sm flex items-center justify-center gap-2"
               >
                 {form.id ? "Save Changes" : "Create Coupon"}
               </button>

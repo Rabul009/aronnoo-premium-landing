@@ -1,6 +1,12 @@
 import { QueryClient } from "@tanstack/react-query";
 import { createRouter } from "@tanstack/react-router";
+import { createIsomorphicFn } from "@tanstack/react-start";
+import { getRequestHeader } from "@tanstack/react-start/server";
 import { routeTree } from "./routeTree.gen";
+
+const getCspNonce = createIsomorphicFn()
+  .server(() => getRequestHeader("x-csp-nonce"))
+  .client(() => undefined);
 
 export const getRouter = () => {
   const queryClient = new QueryClient({
@@ -16,6 +22,7 @@ export const getRouter = () => {
   const router = createRouter({
     routeTree,
     context: { queryClient },
+    ssr: { nonce: getCspNonce() },
     scrollRestoration: true,
 
     // ── PERFORMANCE: Instant Navigation ──

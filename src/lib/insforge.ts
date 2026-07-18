@@ -1,6 +1,12 @@
 import { createClient } from "@insforge/sdk";
 
-const insforgeUrl = "https://tpgs5a5v.us-east.insforge.app";
-const insforgeAnonKey = "anon_b042c4a3d0c22b0372e3e88143a434c85bc582c41ed3237bd6e22589e6b4173d";
+const insforgeUrl = import.meta.env.VITE_INSFORGE_URL;
+const insforgeAnonKey = import.meta.env.VITE_INSFORGE_ANON_KEY;
 
 export const insforge = createClient({ baseUrl: insforgeUrl, anonKey: insforgeAnonKey });
+
+export function getClientAccessToken() {
+  if (typeof window === "undefined") return undefined;
+  const authHeader = insforge.getHttpClient().getHeaders().Authorization;
+  return authHeader?.replace(/^Bearer\s+/i, "");
+}

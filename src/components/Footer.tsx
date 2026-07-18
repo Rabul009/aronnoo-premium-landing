@@ -1,219 +1,229 @@
-import {
-  Facebook,
-  Instagram,
-  Youtube,
-  Globe,
-  Mail,
-  ArrowRight,
-  ShieldCheck,
-  CheckCircle2,
-} from "lucide-react";
+import { ArrowRight, CheckCircle2, Facebook, Instagram, Mail, Youtube } from "lucide-react";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
+import { subscribeNewsletter } from "../lib/newsletter.server";
+import { usePublicStoreSettings } from "../lib/public-settings";
 
-function Logo({ light = false }: { light?: boolean }) {
+function Logo({ storeName }: { storeName: string }) {
   return (
-    <Link to="/" className={`font-display leading-none ${light ? "text-cream" : "text-cocoa"}`}>
-      <div className="text-3xl tracking-wide">Aronnoo</div>
-      <div className="text-xl tracking-[0.2em] opacity-80 mt-1">Store</div>
+    <Link to="/" className="font-display inline-flex min-h-11 items-center text-3xl text-cream">
+      {storeName || "Aronnoo Store"}
     </Link>
   );
 }
 
 export function Footer() {
-  const [subscribed, setSubscribed] = useState(false);
+  const settings = usePublicStoreSettings();
+  const [status, setStatus] = useState<"idle" | "submitting" | "success">("idle");
+  const [error, setError] = useState("");
 
-  const handleSubscribe = (e: React.FormEvent) => {
-    e.preventDefault();
-    setSubscribed(true);
-    setTimeout(() => setSubscribed(false), 3000);
-  };
+  async function handleSubscribe(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (status === "submitting") return;
+    setStatus("submitting");
+    setError("");
 
-  const cols = [
-    {
-      title: "Shop",
-      items: [
-        { name: "All Products", path: "/shop" },
-        { name: "Categories", path: "/categories" },
-        { name: "New Arrivals", path: "#" },
-        { name: "Best Sellers", path: "#" },
-      ],
-    },
-    {
-      title: "Customer Care",
-      items: [
-        { name: "Contact Us", path: "/contact" },
-        { name: "Shipping & Returns", path: "#" },
-        { name: "Order Tracking", path: "#" },
-        { name: "FAQs", path: "/faq" },
-      ],
-    },
-    {
-      title: "About Us",
-      items: [
-        { name: "Our Story", path: "/about" },
-        { name: "Sustainability", path: "#" },
-        { name: "Terms & Conditions", path: "#" },
-        { name: "Privacy Policy", path: "#" },
-      ],
-    },
-  ];
+    const form = event.currentTarget;
+    const formData = new FormData(form);
+    try {
+      const result = await subscribeNewsletter({
+        data: {
+          email: String(formData.get("email") || ""),
+          consent: formData.get("consent") === "on",
+          website: String(formData.get("website") || ""),
+        },
+      });
+      if (!result.success) throw new Error(result.error);
+      form.reset();
+      setStatus("success");
+    } catch (cause) {
+      setStatus("idle");
+      setError(cause instanceof Error ? cause.message : "Subscription could not be saved.");
+    }
+  }
+
+  const socialLinks = [
+    settings?.facebook_url
+      ? { href: settings.facebook_url, label: "Facebook", Icon: Facebook }
+      : null,
+    settings?.instagram_url
+      ? { href: settings.instagram_url, label: "Instagram", Icon: Instagram }
+      : null,
+    settings?.youtube_url ? { href: settings.youtube_url, label: "YouTube", Icon: Youtube } : null,
+  ].filter(Boolean) as Array<{ href: string; label: string; Icon: typeof Facebook }>;
 
   return (
-    <div className="relative mt-32">
-      {/* Background Texture for the entire bottom section */}
-      <div
-        className="absolute inset-0 z-0 bg-cover bg-center bg-no-repeat"
-        style={{ backgroundImage: "url(/assets/footer_texture.webp)" }}
-      >
-        <div className="absolute inset-0 bg-cocoa-deep/95 backdrop-blur-3xl"></div>
-      </div>
-
-      {/* Floating Newsletter Section - Redesigned for High Contrast & Elegance */}
-      <div className="relative z-20 mx-auto max-w-5xl px-4 -mt-32 mb-16 sm:px-6 lg:px-8">
-        <div className="rounded-[2.5rem] bg-white border border-border/50 p-8 sm:p-14 shadow-[0_40px_80px_-20px_rgba(0,0,0,0.15)] relative overflow-hidden group">
-          {/* Subtle decorative elements inside the white box */}
-          <div className="absolute top-0 right-0 w-[40rem] h-[40rem] bg-cream rounded-full blur-3xl -translate-y-1/2 translate-x-1/3 pointer-events-none opacity-50 transition-transform duration-1000 group-hover:scale-110"></div>
-
-          <div className="relative z-10 flex flex-col md:flex-row items-center gap-10 md:gap-16">
-            <div className="flex-1 text-center md:text-left">
-              <div className="inline-flex h-16 w-16 items-center justify-center rounded-2xl bg-cream text-gold mb-8 ring-1 ring-gold/20 shadow-sm">
-                <Mail className="h-7 w-7" />
-              </div>
-              <h3 className="font-display text-4xl sm:text-5xl text-ink mb-4 tracking-tight">
-                Join the <span className="text-cocoa-deep italic font-serif">Community</span>
-              </h3>
-              <p className="text-base text-mute max-w-md mx-auto md:mx-0 leading-relaxed">
-                Subscribe for exclusive VIP offers, early access to new collections, and premium
-                lifestyle inspiration straight to your inbox.
+    <div className="relative mt-20 bg-cocoa-deep text-cream/80 sm:mt-28">
+      <div className="mx-auto max-w-5xl -translate-y-16 px-4 sm:-translate-y-20 sm:px-6">
+        <div className="rounded-3xl border border-border/50 bg-white p-6 text-ink shadow-2xl sm:p-10">
+          <div className="grid gap-8 md:grid-cols-[1fr_440px] md:items-center">
+            <div>
+              <Mail aria-hidden="true" className="h-8 w-8 text-gold" />
+              <h2 className="mt-4 font-display text-3xl sm:text-4xl">Store updates by email</h2>
+              <p className="mt-3 max-w-lg text-sm leading-relaxed text-mute">
+                Opt in to occasional product and catalog updates. Your address is stored only after
+                you consent, and you can unsubscribe at any time.
               </p>
             </div>
-
-            <form className="w-full md:w-[440px] flex flex-col gap-4" onSubmit={handleSubscribe}>
-              <div className="relative">
+            {status === "success" ? (
+              <div role="status" className="rounded-2xl border border-green-200 bg-green-50 p-5">
+                <div className="flex items-center gap-2 font-semibold text-green-800">
+                  <CheckCircle2 aria-hidden="true" className="h-5 w-5" />
+                  Subscription saved
+                </div>
+                <p className="mt-2 text-sm text-green-700">Your consent has been recorded.</p>
+                <button
+                  type="button"
+                  onClick={() => setStatus("idle")}
+                  className="mt-3 min-h-11 text-sm font-semibold text-green-800 underline underline-offset-4"
+                >
+                  Use another email
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={handleSubscribe} className="space-y-3">
                 <input
+                  type="text"
+                  name="website"
+                  tabIndex={-1}
+                  autoComplete="off"
+                  aria-hidden="true"
+                  className="sr-only"
+                />
+                <label htmlFor="newsletter-email" className="sr-only">
+                  Email address
+                </label>
+                <input
+                  id="newsletter-email"
+                  name="email"
                   type="email"
                   required
-                  disabled={subscribed}
-                  placeholder="Enter your email address..."
-                  className="w-full rounded-2xl bg-cream/50 px-6 py-4 text-base text-ink placeholder:text-mute border border-border/60 focus:outline-none focus:border-gold focus:bg-white focus:ring-4 focus:ring-gold/10 transition-all shadow-inner disabled:opacity-50"
+                  maxLength={254}
+                  autoComplete="email"
+                  placeholder="you@example.com"
+                  className="min-h-12 w-full rounded-xl border border-border bg-cream/30 px-4 text-sm outline-none transition focus:border-gold focus:ring-4 focus:ring-gold/10"
                 />
-              </div>
-              <button
-                disabled={subscribed}
-                className="w-full group/btn rounded-2xl bg-cocoa-deep px-6 py-4 text-sm font-bold uppercase tracking-widest text-white transition-all hover:bg-ink hover:shadow-[0_10px_30px_rgba(44,30,22,0.2)] flex items-center justify-center gap-3 disabled:bg-green-600 disabled:text-white disabled:hover:shadow-none"
-              >
-                {subscribed ? (
-                  <>
-                    Subscribed <CheckCircle2 className="w-5 h-5" />
-                  </>
-                ) : (
-                  <>
-                    Subscribe Now
-                    <ArrowRight className="w-4 h-4 transition-transform group-hover/btn:translate-x-1" />
-                  </>
+                <label className="flex items-start gap-3 text-xs leading-relaxed text-mute">
+                  <input
+                    type="checkbox"
+                    name="consent"
+                    required
+                    className="mt-0.5 h-4 w-4 rounded border-border text-cocoa focus:ring-gold"
+                  />
+                  <span>
+                    I consent to receive store updates by email. See the{" "}
+                    <Link to="/privacy" className="font-semibold text-cocoa underline">
+                      privacy policy
+                    </Link>
+                    .
+                  </span>
+                </label>
+                {error && (
+                  <p role="alert" className="text-sm text-red-700">
+                    {error}
+                  </p>
                 )}
-              </button>
-              <p className="text-center text-[11px] text-mute/70 mt-1 uppercase tracking-wider">
-                Unsubscribe at any time.
-              </p>
-            </form>
+                <button
+                  type="submit"
+                  disabled={status === "submitting"}
+                  className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-cocoa-deep px-5 text-sm font-semibold text-white transition hover:bg-cocoa disabled:cursor-wait disabled:opacity-60"
+                >
+                  {status === "submitting" ? "Saving…" : "Subscribe"}
+                  {status !== "submitting" && <ArrowRight aria-hidden="true" className="h-4 w-4" />}
+                </button>
+              </form>
+            )}
           </div>
         </div>
       </div>
 
-      {/* Main Footer Content */}
-      <footer className="relative z-10 text-cream/80 pt-4 pb-8">
-        <div className="mx-auto max-w-7xl px-4 lg:px-8">
-          <div className="grid gap-16 lg:gap-10 grid-cols-1 md:grid-cols-2 lg:grid-cols-12 mb-20">
-            {/* Brand Column */}
-            <div className="lg:col-span-4 lg:pr-12 flex flex-col items-center md:items-start text-center md:text-left">
-              <Logo light />
-              <p className="mt-8 text-sm text-cream/70 leading-loose max-w-sm">
-                Your ultimate destination for premium lifestyle products. Handpicked for
-                uncompromised quality and designed to elevate your everyday living.
-              </p>
-              <div className="mt-10 flex gap-5">
-                {[
-                  { Icon: Facebook, label: "Facebook" },
-                  { Icon: Instagram, label: "Instagram" },
-                  { Icon: Youtube, label: "Twitter" },
-                ].map(({ Icon, label }) => (
+      <footer className="mx-auto max-w-7xl px-4 pb-8 lg:px-8">
+        <div className="grid gap-10 border-b border-white/10 pb-12 md:grid-cols-2 lg:grid-cols-4">
+          <div>
+            <Logo storeName={settings?.store_name || ""} />
+            <p className="mt-4 max-w-sm text-sm leading-relaxed text-cream/60">
+              Browse the live catalog and place cash-on-delivery orders in BDT.
+            </p>
+            {socialLinks.length > 0 && (
+              <div className="mt-6 flex gap-2">
+                {socialLinks.map(({ href, label, Icon }) => (
                   <a
                     key={label}
-                    href="#"
-                    onClick={(e) => e.preventDefault()}
-                    className="p-2 text-cream/50 transition-colors hover:text-gold"
+                    href={href}
+                    target="_blank"
+                    rel="noopener noreferrer"
                     aria-label={label}
+                    className="grid h-11 w-11 place-items-center rounded-full border border-white/10 text-cream/60 transition hover:border-gold/40 hover:text-gold"
                   >
-                    <Icon className="h-5 w-5" />
+                    <Icon aria-hidden="true" className="h-5 w-5" />
                   </a>
                 ))}
               </div>
-            </div>
-
-            {/* Links Columns */}
-            <div className="lg:col-span-8 grid grid-cols-2 sm:grid-cols-3 gap-10 md:gap-8 text-center sm:text-left">
-              {cols.map((c) => (
-                <div key={c.title}>
-                  <div className="mb-6 text-xs font-bold tracking-[0.2em] text-cream uppercase">
-                    {c.title}
-                  </div>
-                  <ul className="space-y-4 text-sm text-cream/60">
-                    {c.items.map((it) => (
-                      <li key={it.name}>
-                        {it.path === "#" ? (
-                          <span className="inline-block cursor-pointer transition-all hover:text-gold hover:translate-x-1">
-                            {it.name}
-                          </span>
-                        ) : (
-                          <Link
-                            to={it.path as never}
-                            className="inline-block transition-all hover:text-gold hover:translate-x-1"
-                          >
-                            {it.name}
-                          </Link>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ))}
-            </div>
+            )}
           </div>
 
-          {/* Bottom Bar */}
-          <div className="flex flex-col lg:flex-row items-center justify-between gap-8 border-t border-white/10 pt-8 text-xs text-cream/40">
-            <div className="flex flex-col sm:flex-row items-center gap-6 sm:gap-10">
-              <div>© {new Date().getFullYear()} Aronnoo Store. All rights reserved.</div>
-              <div className="flex gap-6">
-                <span className="hover:text-cream transition-colors cursor-pointer">
-                  Privacy Policy
-                </span>
-                <span className="hover:text-cream transition-colors cursor-pointer">
-                  Terms of Service
-                </span>
-              </div>
-            </div>
-
-            <div className="flex flex-col sm:flex-row items-center gap-6">
-              <div className="flex items-center gap-2 text-cream/60 bg-white/5 px-5 py-2.5 rounded-full border border-white/5 shadow-sm">
-                <ShieldCheck className="h-4 w-4 text-green-400" />
-                <span className="font-semibold tracking-widest uppercase text-[10px]">
-                  Secure SSL Checkout
-                </span>
-              </div>
-
-              <a
-                href="https://www.aronnoo.com"
-                className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-transparent px-6 py-2.5 text-xs font-medium text-cream/70 transition-all hover:border-gold/50 hover:bg-white/5 hover:text-gold"
-              >
-                <Globe className="h-4 w-4" /> Global Store
-              </a>
-            </div>
-          </div>
+          <FooterLinks
+            title="Shop"
+            items={[
+              { name: "All products", path: "/shop" },
+              { name: "Categories", path: "/categories" },
+              { name: "Wishlist", path: "/wishlist" },
+            ]}
+          />
+          <FooterLinks
+            title="Help"
+            items={[
+              { name: "Contact", path: "/contact" },
+              { name: "FAQs", path: "/faq" },
+              { name: "Cart", path: "/cart" },
+            ]}
+          />
+          <FooterLinks
+            title="Information"
+            items={[
+              { name: "About", path: "/about" },
+              { name: "Privacy policy", path: "/privacy" },
+            ]}
+          />
+        </div>
+        <div className="flex flex-col gap-3 pt-7 text-xs text-cream/45 sm:flex-row sm:items-center sm:justify-between">
+          <span>
+            © {new Date().getFullYear()} {settings?.store_name || "Aronnoo Store"}.
+          </span>
+          {settings?.contact_email && (
+            <a href={`mailto:${settings.contact_email}`} className="min-h-11 content-center hover:text-cream">
+              {settings.contact_email}
+            </a>
+          )}
         </div>
       </footer>
+    </div>
+  );
+}
+
+function FooterLinks({
+  title,
+  items,
+}: {
+  title: string;
+  items: Array<{ name: string; path: string }>;
+}) {
+  return (
+    <div>
+      <h3 className="text-xs font-bold uppercase tracking-[0.18em] text-cream">{title}</h3>
+      <ul className="mt-4 space-y-1 text-sm text-cream/60">
+        {items.map((item) => (
+          <li key={item.name}>
+            <Link
+              to={item.path as never}
+              search={item.path === "/shop" ? ({ category: undefined, q: undefined } as never) : undefined}
+              className="inline-flex min-h-11 items-center transition hover:text-gold"
+            >
+              {item.name}
+            </Link>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

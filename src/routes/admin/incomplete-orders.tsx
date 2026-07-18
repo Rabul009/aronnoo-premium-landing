@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { insforge } from "../../lib/insforge";
-import { createOrder } from "../../lib/order.server";
+import { getClientAccessToken, insforge } from "../../lib/insforge";
+import { recoverIncompleteOrder } from "../../lib/order.server";
 import {
   Loader2,
   PhoneCall,
@@ -11,9 +11,13 @@ import {
   User,
   ShoppingCart,
   RefreshCw,
+  MapPin,
+  Truck,
+  X,
 } from "lucide-react";
 import { Pagination } from "../../components/ui/pagination";
 import { EmptyState } from "../../components/ui/EmptyState";
+import { toast } from "sonner";
 
 export const Route = createFileRoute("/admin/incomplete-orders")({
   component: AdminIncompleteOrders,
@@ -29,8 +33,21 @@ type IncompleteOrder = {
   customer_name?: string | null;
   customer_email?: string | null;
   customer_phone?: string | null;
+  shipping_address?: string | null;
+  delivery_zone_id?: string | null;
   created_at: string;
 };
+
+type DeliveryZone = {
+  id: string;
+  name: string;
+  charge: number | string;
+};
+
+function parseSavedAddress(value?: string | null) {
+  if (!value) return "";
+  return value.match(/Address:\s*([\s\S]*?)(?=\nNote:|$)/)?.[1]?.trim() || "";
+}
 
 // ── PERFORMANCE: Global cache for admin incomplete orders ──
 let _cachedAdminIncompleteOrders: IncompleteOrder[] | null = null;
@@ -40,6 +57,15 @@ function AdminIncompleteOrders() {
   const [loading, setLoading] = useState(!_cachedAdminIncompleteOrders);
   const [search, setSearch] = useState("");
   const [recoveringId, setRecoveringId] = useState<string | null>(null);
+  const [recoveryCart, setRecoveryCart] = useState<IncompleteOrder | null>(null);
+  const [deliveryZones, setDeliveryZones] = useState<DeliveryZone[]>([]);
+  const [recoveryForm, setRecoveryForm] = useState({
+    fullName: "",
+    phone: "",
+    address: "",
+    orderNote: "Recovered by an administrator",
+    deliveryZoneId: "",
+  });
 
   // Pagination
   const [currentPage, setCurrentPage] = useState(1);
@@ -47,6 +73,7 @@ function AdminIncompleteOrders() {
 
   useEffect(() => {
     fetchCarts();
+    void fetchDeliveryZones();
 
     const interval = setInterval(() => {
       if (!document.hidden) {
@@ -57,13 +84,32 @@ function AdminIncompleteOrders() {
     return () => clearInterval(interval);
   }, []);
 
+  async function fetchDeliveryZones() {
+    const { data, error } = await insforge.database
+      .from("delivery_zones")
+      .select("id,zone_name,charge")
+      .eq("is_active", true)
+      .order("charge", { ascending: true });
+    if (error) {
+      toast.error("Delivery zones could not be loaded.");
+      return;
+    }
+    setDeliveryZones(
+      (data || []).map((zone) => ({
+        id: String(zone.id),
+        name: String(zone.zone_name),
+        charge: zone.charge,
+      })) as DeliveryZone[],
+    );
+  }
+
   async function fetchCarts(isBackground = false) {
     if (!isBackground && !_cachedAdminIncompleteOrders) setLoading(true);
     try {
       const { data, error } = await insforge.database
         .from("incomplete_orders")
         .select(
-          "id,user_id,items,cart_total,status,recovered_order_id,customer_name,customer_email,customer_phone,created_at",
+          "id,user_id,items,cart_total,status,recovered_order_id,customer_name,customer_email,customer_phone,shipping_address,delivery_zone_id,created_at",
         )
         .order("created_at", { ascending: false });
       if (error) throw error;
@@ -72,49 +118,56 @@ function AdminIncompleteOrders() {
         setCarts(data as IncompleteOrder[]);
       }
     } catch (err) {
-      console.error("Failed to fetch incomplete orders:", err);
+      console.error("Failed to fetch incomplete orders");
     } finally {
       if (!isBackground) setLoading(false);
     }
   }
 
-  async function recoverCart(cart: IncompleteOrder) {
-    if (!confirm("Are you sure you want to convert this abandoned cart into a live order?")) return;
+  function openRecovery(cart: IncompleteOrder) {
+    const defaultZoneId =
+      cart.delivery_zone_id && deliveryZones.some((zone) => zone.id === cart.delivery_zone_id)
+        ? cart.delivery_zone_id
+        : deliveryZones[0]?.id || "";
+    setRecoveryForm({
+      fullName: cart.customer_name || "",
+      phone: cart.customer_phone || "",
+      address: parseSavedAddress(cart.shipping_address),
+      orderNote: "Recovered by an administrator",
+      deliveryZoneId: defaultZoneId,
+    });
+    setRecoveryCart(cart);
+  }
 
-    setRecoveringId(cart.id);
+  async function recoverCart(event: React.FormEvent) {
+    event.preventDefault();
+    if (!recoveryCart) return;
+    setRecoveringId(recoveryCart.id);
     try {
-      // 1. Create the order using server function to validate and decrement stock correctly
-      const totalAmount =
-        typeof cart.cart_total === "string" ? parseFloat(cart.cart_total) : cart.cart_total;
-      const result = await createOrder({
+      const result = await recoverIncompleteOrder({
         data: {
-          userId: cart.user_id || undefined,
-          items: (cart.items || []) as unknown as {
-            product: { id: string; name: string };
-            quantity: number;
-          }[],
-          totalAmount,
-          shippingAddress: "Address required - Manual Recovery",
-          paymentMethod: "Manual Recovery",
+          authToken: getClientAccessToken(),
+          incompleteOrderId: recoveryCart.id,
+          shippingAddress: {
+            fullName: recoveryForm.fullName,
+            phone: recoveryForm.phone,
+            address: recoveryForm.address,
+            orderNote: recoveryForm.orderNote,
+          },
+          deliveryZoneId: recoveryForm.deliveryZoneId,
         },
       });
-
-      if (!result.success || !result.order) {
-        throw new Error(result.error || "Order creation failed");
-      }
-
-      const newOrder = result.order;
-
-      // 2. Mark incomplete_order as recovered
-      await insforge.database
-        .from("incomplete_orders")
-        .update({ status: "recovered", recovered_order_id: newOrder.id })
-        .eq("id", cart.id);
-
-      fetchCarts();
-    } catch (err) {
-      console.error("Recovery failed", err);
-      alert("Failed to recover cart.");
+      if (!result.success) throw new Error(result.error || "Order recovery failed.");
+      toast.success(
+        result.duplicate
+          ? "This checkout had already been recovered."
+          : `Order #${result.order.id.slice(0, 8)} created successfully.`,
+      );
+      setRecoveryCart(null);
+      await fetchCarts();
+    } catch (error) {
+      console.error("Incomplete-order recovery failed");
+      toast.error(error instanceof Error ? error.message : "Failed to recover cart.");
     } finally {
       setRecoveringId(null);
     }
@@ -171,7 +224,7 @@ function AdminIncompleteOrders() {
               placeholder="Search by name, email, or phone..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="w-full pl-10 pr-4 py-2.5 bg-white border border-border rounded-xl text-sm focus:outline-none focus:border-gold focus:ring-4 focus:ring-gold/10 transition-all shadow-sm max-w-md"
+              className="min-h-11 w-full pl-10 pr-4 bg-white border border-border rounded-xl text-sm focus:outline-none focus:border-gold focus:ring-4 focus:ring-gold/10 transition-all shadow-sm max-w-md"
             />
           </div>
         </div>
@@ -225,9 +278,9 @@ function AdminIncompleteOrders() {
 
                 {cart.status === "incomplete" ? (
                   <button
-                    onClick={() => recoverCart(cart)}
+                    onClick={() => openRecovery(cart)}
                     disabled={recoveringId === cart.id}
-                    className="w-full flex items-center justify-center gap-2 bg-gold/10 text-cocoa-deep px-4 py-3 rounded-xl text-sm font-semibold hover:bg-gold transition-colors disabled:opacity-50"
+                    className="w-full min-h-11 flex items-center justify-center gap-2 bg-gold/10 text-cocoa-deep px-4 rounded-xl text-sm font-semibold hover:bg-gold transition-colors disabled:opacity-50"
                   >
                     {recoveringId === cart.id ? (
                       <Loader2 className="h-4 w-4 animate-spin" />
@@ -308,9 +361,9 @@ function AdminIncompleteOrders() {
                   <td className="px-6 py-4 flex justify-end whitespace-nowrap">
                     {cart.status === "incomplete" ? (
                       <button
-                        onClick={() => recoverCart(cart)}
+                        onClick={() => openRecovery(cart)}
                         disabled={recoveringId === cart.id}
-                        className="flex items-center gap-2 bg-gold/10 text-cocoa-deep px-4 py-2 rounded-xl text-xs font-semibold hover:bg-gold transition-colors disabled:opacity-50 border border-transparent hover:border-gold/20"
+                        className="flex min-h-11 items-center gap-2 bg-gold/10 text-cocoa-deep px-4 rounded-xl text-xs font-semibold hover:bg-gold transition-colors disabled:opacity-50 border border-transparent hover:border-gold/20"
                       >
                         {recoveringId === cart.id ? (
                           <Loader2 className="h-4 w-4 animate-spin" />
@@ -363,6 +416,151 @@ function AdminIncompleteOrders() {
           />
         )}
       </div>
+
+      {recoveryCart && (
+        <div
+          className="fixed inset-0 z-[100] flex items-end justify-center bg-black/50 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.currentTarget === event.target && !recoveringId) setRecoveryCart(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="recovery-dialog-title"
+            className="max-h-[92dvh] w-full overflow-y-auto rounded-t-2xl bg-white shadow-2xl sm:max-w-xl sm:rounded-2xl"
+          >
+            <div className="sticky top-0 z-10 flex items-center justify-between border-b border-border/60 bg-white px-5 py-4 sm:px-6">
+              <div>
+                <h2
+                  id="recovery-dialog-title"
+                  className="font-display text-xl font-semibold text-ink"
+                >
+                  Recover Checkout
+                </h2>
+                <p className="mt-1 text-xs text-mute">
+                  Confirm delivery details before creating an order.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRecoveryCart(null)}
+                disabled={Boolean(recoveringId)}
+                className="grid h-11 w-11 place-items-center rounded-full text-mute hover:bg-slate-100 hover:text-ink disabled:opacity-50"
+                aria-label="Close recovery dialog"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={recoverCart} className="space-y-5 p-5 sm:p-6">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <label className="space-y-1.5 text-sm font-semibold text-slate-700">
+                  Customer name
+                  <input
+                    required
+                    minLength={2}
+                    maxLength={100}
+                    value={recoveryForm.fullName}
+                    onChange={(event) =>
+                      setRecoveryForm((current) => ({
+                        ...current,
+                        fullName: event.target.value,
+                      }))
+                    }
+                    className="min-h-11 w-full rounded-xl border border-border px-3 font-normal outline-none focus:border-gold focus:ring-4 focus:ring-gold/10"
+                  />
+                </label>
+                <label className="space-y-1.5 text-sm font-semibold text-slate-700">
+                  Bangladesh mobile
+                  <input
+                    required
+                    type="tel"
+                    maxLength={24}
+                    pattern="(?:\+?880|0)1[3-9][0-9]{8}"
+                    value={recoveryForm.phone}
+                    onChange={(event) =>
+                      setRecoveryForm((current) => ({ ...current, phone: event.target.value }))
+                    }
+                    className="min-h-11 w-full rounded-xl border border-border px-3 font-normal outline-none focus:border-gold focus:ring-4 focus:ring-gold/10"
+                    placeholder="01712345678"
+                  />
+                </label>
+              </div>
+
+              <label className="space-y-1.5 text-sm font-semibold text-slate-700">
+                <span className="flex items-center gap-2">
+                  <MapPin className="h-4 w-4 text-gold" /> Delivery address
+                </span>
+                <textarea
+                  required
+                  minLength={10}
+                  maxLength={500}
+                  rows={4}
+                  value={recoveryForm.address}
+                  onChange={(event) =>
+                    setRecoveryForm((current) => ({ ...current, address: event.target.value }))
+                  }
+                  className="w-full resize-none rounded-xl border border-border px-3 py-3 font-normal outline-none focus:border-gold focus:ring-4 focus:ring-gold/10"
+                  placeholder="House, road, area, city"
+                />
+              </label>
+
+              <label className="space-y-1.5 text-sm font-semibold text-slate-700">
+                <span className="flex items-center gap-2">
+                  <Truck className="h-4 w-4 text-gold" /> Delivery zone
+                </span>
+                <select
+                  required
+                  value={recoveryForm.deliveryZoneId}
+                  onChange={(event) =>
+                    setRecoveryForm((current) => ({
+                      ...current,
+                      deliveryZoneId: event.target.value,
+                    }))
+                  }
+                  className="min-h-11 w-full rounded-xl border border-border bg-white px-3 font-normal outline-none focus:border-gold focus:ring-4 focus:ring-gold/10"
+                >
+                  <option value="">Select a delivery zone</option>
+                  {deliveryZones.map((zone) => (
+                    <option key={zone.id} value={zone.id}>
+                      {zone.name} - BDT {Number(zone.charge).toFixed(2)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+                Stock, product prices, and delivery charges will be validated again by the server.
+              </div>
+
+              <div className="sticky bottom-0 flex flex-col-reverse gap-3 border-t border-border/60 bg-white pt-4 sm:flex-row sm:justify-end">
+                <button
+                  type="button"
+                  onClick={() => setRecoveryCart(null)}
+                  disabled={Boolean(recoveringId)}
+                  className="min-h-11 rounded-xl border border-border px-5 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={Boolean(recoveringId) || !recoveryForm.deliveryZoneId}
+                  className="flex min-h-11 items-center justify-center gap-2 rounded-xl bg-cocoa-deep px-5 font-semibold text-white hover:bg-cocoa disabled:opacity-50"
+                >
+                  {recoveringId ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-4 w-4" />
+                  )}
+                  Create Order
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

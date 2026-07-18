@@ -6,7 +6,7 @@ function getGuestClient(context) {
 
 async function getAuthCustomer(context, dbClient) {
   const email = `cust_${Math.random().toString(36).substring(7)}@test.com`;
-  const password = "Password123!";
+  const password = context.e2eTestPassword;
   const client = createClient({ baseUrl: context.insforgeUrl, anonKey: context.insforgeAnonKey });
 
   const { data, error } = await client.auth.signUp({ email, password });

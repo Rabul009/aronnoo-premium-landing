@@ -15,6 +15,14 @@ import {
 } from "lucide-react";
 import { Pagination } from "../../components/ui/pagination";
 import { EmptyState } from "../../components/ui/EmptyState";
+import { toast } from "sonner";
+import {
+  IMAGE_UPLOAD_ACCEPT,
+  optimizeImage,
+  readSafeImageDimensions,
+  sanitizeImageUrl,
+  validateImageUploadFile,
+} from "../../lib/imageUtils";
 
 export const Route = createFileRoute("/admin/categories")({
   component: AdminCategories,
@@ -70,7 +78,7 @@ function AdminCategories() {
         setCategories(data);
       }
     } catch (err) {
-      console.error("Failed to fetch categories:", err);
+      console.error("Failed to fetch categories");
     } finally {
       if (!isBackground) setLoading(false);
     }
@@ -83,29 +91,45 @@ function AdminCategories() {
       if (error) throw error;
       fetchCategories();
     } catch (err) {
-      console.error("Delete failed:", err);
-      alert(getErrorMessage(err, "Failed to delete category. It may have products linked to it."));
+      console.error("Category deletion failed");
+      toast.error(
+        getErrorMessage(err, "Failed to delete category. It may have products linked to it."),
+      );
     }
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setSaving(true);
-    let finalImageUrl = form.image_url;
+    let finalImageUrl = sanitizeImageUrl(form.image_url) || "";
+    if (form.image_url && !finalImageUrl) {
+      toast.error("Enter a valid image URL.");
+      setSaving(false);
+      return;
+    }
 
     if (file) {
       try {
-        const fileExt = file.name.split(".").pop();
-        const fileName = `category_${Math.random().toString(36).substring(2, 15)}.${fileExt}`;
-        const { data, error } = await insforge.storage.from("uploads").upload(fileName, file);
+        const validationError = validateImageUploadFile(file);
+        if (validationError) throw new Error(validationError);
+        if (!(await readSafeImageDimensions(file))) {
+          throw new Error("The file is not a valid image or its dimensions are too large.");
+        }
+        const optimizedFile = await optimizeImage(file);
+        const fileExt = optimizedFile.name.split(".").pop()?.toLowerCase() || "webp";
+        const fileName = `categories/category_${crypto.randomUUID()}.${fileExt}`;
+        const { data, error } = await insforge.storage
+          .from("uploads")
+          .upload(fileName, optimizedFile);
         if (error) throw error;
         if (data) {
-          finalImageUrl =
-            insforge.storage.from("uploads").getPublicUrl(data.key).data?.publicUrl || "";
+          const publicUrl = insforge.storage.from("uploads").getPublicUrl(data.key).data?.publicUrl;
+          finalImageUrl = sanitizeImageUrl(publicUrl) || "";
+          if (!finalImageUrl) throw new Error("The uploaded image URL could not be read.");
         }
       } catch (err) {
-        console.error("Upload failed:", err);
-        alert("Image upload failed");
+        console.error("Category upload failed");
+        toast.error(getErrorMessage(err, "Image upload failed."));
         setSaving(false);
         return;
       }
@@ -131,8 +155,8 @@ function AdminCategories() {
       setIsModalOpen(false);
       fetchCategories();
     } catch (err) {
-      console.error("Save failed:", err);
-      alert(getErrorMessage(err, "Failed to save category."));
+      console.error("Category save failed");
+      toast.error(getErrorMessage(err, "Failed to save category."));
     } finally {
       setSaving(false);
     }
@@ -156,6 +180,25 @@ function AdminCategories() {
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/(^-|-$)+/g, "");
     setForm({ ...form, name, slug });
+  }
+
+  async function handleFileChange(selectedFile?: File) {
+    if (!selectedFile) {
+      setFile(null);
+      return;
+    }
+    const validationError = validateImageUploadFile(selectedFile);
+    if (validationError) {
+      toast.error(validationError);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
+    if (!(await readSafeImageDimensions(selectedFile))) {
+      toast.error("The file is not a valid image or its dimensions are too large.");
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
+    setFile(selectedFile);
   }
 
   // Derived state for filtering
@@ -213,7 +256,7 @@ function AdminCategories() {
               placeholder="Search categories by name or slug..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-10 pr-4 py-2.5 bg-white border border-border rounded-xl text-sm focus:outline-none focus:border-gold focus:ring-4 focus:ring-gold/10 transition-all shadow-sm max-w-md"
+              className="min-h-11 w-full pl-10 pr-4 bg-white border border-border rounded-xl text-sm focus:outline-none focus:border-gold focus:ring-4 focus:ring-gold/10 transition-all shadow-sm max-w-md"
             />
           </div>
         </div>
@@ -254,13 +297,15 @@ function AdminCategories() {
                 <div className="flex flex-col gap-1 shrink-0">
                   <button
                     onClick={() => openEdit(c)}
-                    className="p-2 text-mute hover:text-gold transition-colors rounded-lg hover:bg-gold/10"
+                    className="grid h-11 w-11 place-items-center text-mute hover:text-gold transition-colors rounded-lg hover:bg-gold/10"
+                    aria-label={`Edit ${c.name}`}
                   >
                     <Edit2 className="h-4 w-4" />
                   </button>
                   <button
                     onClick={() => c.id && handleDelete(c.id)}
-                    className="p-2 text-mute hover:text-red-500 transition-colors rounded-lg hover:bg-red-50"
+                    className="grid h-11 w-11 place-items-center text-mute hover:text-red-500 transition-colors rounded-lg hover:bg-red-50"
+                    aria-label={`Delete ${c.name}`}
                   >
                     <Trash2 className="h-4 w-4" />
                   </button>
@@ -316,13 +361,15 @@ function AdminCategories() {
                   <td className="px-6 py-4 flex justify-end gap-2 whitespace-nowrap">
                     <button
                       onClick={() => openEdit(c)}
-                      className="p-2 text-mute hover:text-gold transition-colors rounded-lg hover:bg-gold/10 opacity-0 group-hover:opacity-100 focus:opacity-100"
+                      className="grid h-11 w-11 place-items-center text-mute hover:text-gold transition-colors rounded-lg hover:bg-gold/10 opacity-0 group-hover:opacity-100 focus:opacity-100"
+                      aria-label={`Edit ${c.name}`}
                     >
                       <Edit2 className="h-4 w-4" />
                     </button>
                     <button
                       onClick={() => c.id && handleDelete(c.id)}
-                      className="p-2 text-mute hover:text-red-500 transition-colors rounded-lg hover:bg-red-50 opacity-0 group-hover:opacity-100 focus:opacity-100"
+                      className="grid h-11 w-11 place-items-center text-mute hover:text-red-500 transition-colors rounded-lg hover:bg-red-50 opacity-0 group-hover:opacity-100 focus:opacity-100"
+                      aria-label={`Delete ${c.name}`}
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>
@@ -382,7 +429,8 @@ function AdminCategories() {
               </h2>
               <button
                 onClick={() => setIsModalOpen(false)}
-                className="p-2 text-mute hover:text-ink hover:bg-border/50 rounded-full transition-colors"
+                className="grid h-11 w-11 place-items-center text-mute hover:text-ink hover:bg-border/50 rounded-full transition-colors"
+                aria-label="Close category form"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -448,15 +496,17 @@ function AdminCategories() {
                           <span className="text-sm font-medium text-ink block mb-1">
                             Click to upload image
                           </span>
-                          <span className="text-xs text-mute">SVG, PNG, JPG or GIF</span>
+                          <span className="text-xs text-mute">
+                            JPG, PNG, WEBP or AVIF, up to 10 MB
+                          </span>
                         </>
                       )}
                       <input
                         type="file"
                         ref={fileInputRef}
                         className="hidden"
-                        accept="image/*"
-                        onChange={(e) => setFile(e.target.files?.[0] || null)}
+                        accept={IMAGE_UPLOAD_ACCEPT}
+                        onChange={(e) => void handleFileChange(e.target.files?.[0])}
                       />
                     </div>
 
@@ -496,18 +546,18 @@ function AdminCategories() {
                   </div>
                 </div>
 
-                <div className="mt-8 flex justify-end gap-3 pt-6 border-t border-border/50">
+                <div className="mt-8 flex flex-col-reverse sm:flex-row sm:justify-end gap-3 pt-6 border-t border-border/50">
                   <button
                     type="button"
                     onClick={() => setIsModalOpen(false)}
-                    className="px-5 py-2.5 text-sm font-semibold text-mute hover:text-ink hover:bg-slate-50 rounded-xl transition-colors"
+                    className="min-h-11 px-5 text-sm font-semibold text-mute hover:text-ink hover:bg-slate-50 rounded-xl transition-colors"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
                     disabled={saving}
-                    className="px-6 py-2.5 bg-cocoa-deep text-cream text-sm font-semibold rounded-xl hover:bg-cocoa disabled:opacity-50 transition-all flex items-center gap-2 shadow-lg shadow-cocoa/20"
+                    className="min-h-11 px-6 bg-cocoa-deep text-cream text-sm font-semibold rounded-xl hover:bg-cocoa disabled:opacity-50 transition-all flex items-center justify-center gap-2 shadow-lg shadow-cocoa/20"
                   >
                     {saving && <Loader2 className="w-4 h-4 animate-spin" />}
                     {saving ? "Saving..." : form.id ? "Update Category" : "Create Category"}

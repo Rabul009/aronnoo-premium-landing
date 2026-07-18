@@ -1,7 +1,17 @@
-import React, { createContext, useContext, useEffect, useState, useRef } from "react";
+/* eslint-disable react-refresh/only-export-components -- The auth provider and its hook intentionally share a private context. */
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { insforge } from "./insforge";
 import { useWishlistStore } from "../store/wishlistStore";
 import { useCartStore } from "../store/cartStore";
+import { clearAdminSession } from "./admin-auth.server";
 
 export type UserRole = "admin" | "customer";
 
@@ -26,11 +36,6 @@ const AuthContext = createContext<AuthContextType>({
   refreshUser: async () => {},
 });
 
-// ── PERFORMANCE: Global session cache ──
-// Prevents re-querying auth on every navigation
-let cachedUser: User | null = null;
-let sessionResolved = false;
-
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string) {
   let timeoutId: ReturnType<typeof setTimeout>;
   const timeout = new Promise<T>((_, reject) => {
@@ -41,104 +46,112 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string) {
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<User | null>(cachedUser);
-  const [loading, setLoading] = useState(!sessionResolved);
-  const fetchingRef = useRef(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [loading, setLoading] = useState(true);
+  const refreshPromiseRef = useRef<Promise<void> | null>(null);
 
-  const fetchUser = async () => {
-    // Prevent duplicate fetches
-    if (fetchingRef.current) return;
-    fetchingRef.current = true;
-    setLoading(true);
-    try {
-      const { data, error } = await withTimeout(
-        insforge.auth.getCurrentUser(),
-        8000,
-        "Auth session lookup",
-      );
-      if (data && data.user) {
-        // ── PERFORMANCE: Run admin + profile lookups in PARALLEL ──
-        const [adminResult, userResult] = await Promise.allSettled([
-          withTimeout(
-            insforge.database
-              .from("admins")
-              .select("user_id")
-              .eq("user_id", data.user.id)
-              .single() as unknown as Promise<{ data: { user_id: string } | null; error: unknown }>,
-            5000,
-            "Admin role lookup",
-          ),
-          withTimeout(
-            insforge.database
-              .from("users")
-              .select("name")
-              .eq("id", data.user.id)
-              .single() as unknown as Promise<{ data: { name: string } | null; error: unknown }>,
-            5000,
-            "User profile lookup",
-          ),
-        ]);
-
-        const adminData = adminResult.status === "fulfilled" ? adminResult.value.data : null;
-        const userData = userResult.status === "fulfilled" ? userResult.value.data : null;
-        const role = adminData ? "admin" : "customer";
-
-        const resolvedUser: User = {
-          id: data.user.id,
-          email: data.user.email || "",
-          name: userData?.name || "",
-          role,
-        };
-
-        cachedUser = resolvedUser;
-        sessionResolved = true;
-        setUser(resolvedUser);
-      } else {
-        cachedUser = null;
-        sessionResolved = true;
-        setUser(null);
-      }
-    } catch (err) {
-      console.error("Failed to fetch user", err);
-      cachedUser = null;
-      sessionResolved = true;
+  const resolveUser = useCallback(async () => {
+    const { data, error } = await withTimeout(
+      insforge.auth.getCurrentUser(),
+      8_000,
+      "Auth session lookup",
+    );
+    if (error || !data?.user) {
       setUser(null);
-    } finally {
-      setLoading(false);
-      fetchingRef.current = false;
-    }
-  };
-
-  useEffect(() => {
-    // If we already have a cached session, skip the fetch on navigation
-    if (sessionResolved && cachedUser !== undefined) {
-      setUser(cachedUser);
-      setLoading(false);
       return;
     }
-    fetchUser();
+
+    const [adminResult, userResult] = await Promise.allSettled([
+      withTimeout(
+        insforge.database
+          .from("admins")
+          .select("user_id")
+          .eq("user_id", data.user.id)
+          .single() as unknown as Promise<{ data: { user_id: string } | null; error: unknown }>,
+        5_000,
+        "Admin role lookup",
+      ),
+      withTimeout(
+        insforge.database
+          .from("users")
+          .select("name")
+          .eq("id", data.user.id)
+          .single() as unknown as Promise<{ data: { name: string } | null; error: unknown }>,
+        5_000,
+        "User profile lookup",
+      ),
+    ]);
+
+    const adminData = adminResult.status === "fulfilled" ? adminResult.value.data : null;
+    let userData = userResult.status === "fulfilled" ? userResult.value.data : null;
+    const profileName = data.user.profile?.name?.trim() || "";
+
+    if (!userData) {
+      const { error: profileError } = await insforge.database.from("users").insert([
+        {
+          id: data.user.id,
+          email: data.user.email,
+          name: profileName,
+          role: "customer",
+        },
+      ]);
+      if (!profileError) userData = { name: profileName };
+    }
+
+    setUser({
+      id: data.user.id,
+      email: data.user.email,
+      name: userData?.name || profileName,
+      role: adminData ? "admin" : "customer",
+    });
   }, []);
 
-  useEffect(() => {
-    if (user) {
-      useWishlistStore.getState().fetchWishlist(user.id);
+  const refreshUser = useCallback(async () => {
+    const activeRefresh = refreshPromiseRef.current;
+    if (activeRefresh) await activeRefresh.catch(() => undefined);
+
+    const refresh = (async () => {
+      setLoading(true);
+      try {
+        await resolveUser();
+      } catch {
+        console.error("Failed to refresh the authenticated session.");
+        setUser(null);
+      } finally {
+        setLoading(false);
+      }
+    })();
+
+    refreshPromiseRef.current = refresh;
+    try {
+      await refresh;
+    } finally {
+      if (refreshPromiseRef.current === refresh) refreshPromiseRef.current = null;
     }
+  }, [resolveUser]);
+
+  useEffect(() => {
+    void refreshUser();
+  }, [refreshUser]);
+
+  useEffect(() => {
+    if (user) void useWishlistStore.getState().fetchWishlist(user.id);
   }, [user]);
 
-  const signOut = async () => {
+  const signOut = useCallback(async () => {
+    await clearAdminSession().catch(() => undefined);
     await insforge.auth.signOut();
-    cachedUser = null;
-    sessionResolved = false;
     setUser(null);
     useWishlistStore.getState().setWishlist([]);
     useCartStore.getState().clearCart();
-  };
+  }, []);
 
-  return (
-    <AuthContext.Provider value={{ user, loading, signOut, refreshUser: fetchUser }}>
-      {children}
-    </AuthContext.Provider>
+  const value = useMemo(
+    () => ({ user, loading, signOut, refreshUser }),
+    [loading, refreshUser, signOut, user],
   );
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
 export const useAuth = () => useContext(AuthContext);

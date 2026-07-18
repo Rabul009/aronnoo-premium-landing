@@ -165,7 +165,7 @@ function AdminCustomers() {
               placeholder="Search by Customer ID or email..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="w-full pl-10 pr-4 py-2.5 bg-white border border-border rounded-xl text-sm focus:outline-none focus:border-gold focus:ring-4 focus:ring-gold/10 transition-all shadow-sm max-w-md"
+              className="min-h-11 w-full pl-10 pr-4 bg-white border border-border rounded-xl text-sm focus:outline-none focus:border-gold focus:ring-4 focus:ring-gold/10 transition-all shadow-sm max-w-md"
             />
           </div>
         </div>
@@ -293,7 +293,7 @@ function AdminCustomers() {
               search && (
                 <button
                   onClick={() => setSearch("")}
-                  className="text-gold font-medium hover:text-cocoa transition-colors"
+                  className="inline-flex min-h-11 items-center text-gold font-medium hover:text-cocoa transition-colors"
                 >
                   Clear search
                 </button>

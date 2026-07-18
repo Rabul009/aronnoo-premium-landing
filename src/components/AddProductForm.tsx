@@ -1,20 +1,26 @@
-import React, { useState, useRef } from "react";
+import React, { useState } from "react";
 import { Upload, X, Loader2 } from "lucide-react";
 import { insforge } from "../lib/insforge";
+import { ImageGalleryUploader } from "./ui/ImageGalleryUploader";
+import { ProductImage } from "../types";
+import { prepareProductImagesForSave } from "../lib/imageUtils";
 
 export function AddProductForm({ onProductAdded }: { onProductAdded: () => void }) {
   const [isOpen, setIsOpen] = useState(false);
   const [name, setName] = useState("");
   const [price, setPrice] = useState("");
-  const [file, setFile] = useState<File | null>(null);
+  const [images, setImages] = useState<ProductImage[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name || !price || !file) {
-      setError("Please fill out all fields and select an image.");
+    const normalizedImages = prepareProductImagesForSave(images, name || "Product image");
+    const primaryUrl =
+      normalizedImages.find((image) => image.isPrimary)?.url || normalizedImages[0]?.url;
+
+    if (!name || !price || normalizedImages.length === 0 || !primaryUrl) {
+      setError("Please fill out all fields and upload at least one image.");
       return;
     }
 
@@ -22,23 +28,6 @@ export function AddProductForm({ onProductAdded }: { onProductAdded: () => void 
     setError("");
 
     try {
-      // 1. Upload image to Storage
-      const bucket = insforge.storage.from("uploads");
-      const { data: uploadData, error: uploadError } = await bucket.uploadAuto(file);
-
-      if (uploadError) throw uploadError;
-      if (!uploadData) throw new Error("Upload failed, no data returned.");
-
-      // 2. Get the public URL for the uploaded file
-      const imageUrl = bucket.getPublicUrl(uploadData.key);
-
-      // 3. Insert into the database
-      // The user_id is automatically constrained by RLS, but we can also rely on it defaulting to auth.uid() or pass it implicitly.
-      // Wait, our migration script did: ALTER TABLE products ALTER COLUMN user_id SET DEFAULT auth.uid()
-      // Let's check: actually the migration script just did `ALTER TABLE products ADD COLUMN user_id UUID NOT NULL;`
-      // Wait! I forgot to add `DEFAULT auth.uid()` in the migration script. I might need to explicitly get the user and pass it, or update the schema.
-      // Let's explicitly pass the user_id for safety, or we can just get current user first.
-
       const { data: userData, error: userError } = await insforge.auth.getCurrentUser();
       if (userError || !userData?.user) throw new Error("Not authenticated");
 
@@ -46,7 +35,8 @@ export function AddProductForm({ onProductAdded }: { onProductAdded: () => void 
         {
           name,
           price: parseFloat(price),
-          image_url: imageUrl,
+          images: normalizedImages,
+          image_url: primaryUrl,
           user_id: userData.user.id,
           category: "Custom",
         },
@@ -54,11 +44,10 @@ export function AddProductForm({ onProductAdded }: { onProductAdded: () => void 
 
       if (dbError) throw dbError;
 
-      // Success
       setIsOpen(false);
       setName("");
       setPrice("");
-      setFile(null);
+      setImages([]);
       onProductAdded();
     } catch (err: Error | unknown) {
       setError(err instanceof Error ? err.message : "Failed to add product.");
@@ -119,27 +108,13 @@ export function AddProductForm({ onProductAdded }: { onProductAdded: () => void 
         </div>
 
         <div>
-          <label className="mb-1 block text-sm font-medium">Product Image</label>
-          <div
-            className="flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-border py-8 hover:bg-muted/50 transition"
-            onClick={() => fileInputRef.current?.click()}
-          >
-            {file ? (
-              <div className="text-sm font-medium text-gold">{file.name}</div>
-            ) : (
-              <>
-                <Upload className="mb-2 h-6 w-6 text-muted-foreground" />
-                <span className="text-sm text-muted-foreground">Click to upload image</span>
-              </>
-            )}
-            <input
-              type="file"
-              ref={fileInputRef}
-              className="hidden"
-              accept="image/*"
-              onChange={(e) => setFile(e.target.files?.[0] || null)}
-            />
-          </div>
+          <label className="mb-1 block text-sm font-medium">Product Images</label>
+          <ImageGalleryUploader
+            images={images}
+            onChange={setImages}
+            maxImages={5}
+            productName={name || "Product image"}
+          />
         </div>
 
         <button

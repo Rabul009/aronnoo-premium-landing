@@ -3,13 +3,34 @@ import path from "path";
 import pg from "pg";
 import { createClient } from "@insforge/sdk";
 
-const connectionString =
-  "postgresql://postgres:303e6c20a88e5e760d25701c650cb80e@tpgs5a5v.us-east.database.insforge.app:5432/insforge?sslmode=require";
-const insforgeUrl = "https://tpgs5a5v.us-east.insforge.app";
-const insforgeAnonKey = "anon_b042c4a3d0c22b0372e3e88143a434c85bc582c41ed3237bd6e22589e6b4173d";
+const connectionString = process.env.DATABASE_URL || process.env.DB_URL || "";
+const insforgeUrl = process.env.VITE_INSFORGE_URL || "";
+const insforgeAnonKey = process.env.VITE_INSFORGE_ANON_KEY || "";
+const e2eTestPassword = process.env.E2E_TEST_PASSWORD || "";
+
+function redactTestOutput(value) {
+  return String(value || "Test failed")
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]")
+    .replace(/(postgres(?:ql)?:\/\/[^:]+:)[^@]+(@)/gi, "$1[REDACTED]$2")
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[REDACTED_EMAIL]")
+    .replace(/(?:\+?880|0)1[3-9]\d{8}/g, "[REDACTED_PHONE]")
+    .slice(0, 500);
+}
+
+function assertRequiredEnvironment() {
+  const passwordIsStrong =
+    e2eTestPassword.length >= 10 &&
+    /(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9])/.test(e2eTestPassword);
+  if (!connectionString || !insforgeUrl || !insforgeAnonKey || !passwordIsStrong) {
+    throw new Error(
+      "DATABASE_URL or DB_URL, VITE_INSFORGE_URL, VITE_INSFORGE_ANON_KEY, and a strong E2E_TEST_PASSWORD are required.",
+    );
+  }
+}
 
 async function main() {
   console.log("============================================================");
+  assertRequiredEnvironment();
   console.log("              ARONNOO E2E TEST RUNNER INITIALIZING          ");
   console.log("============================================================");
 
@@ -40,7 +61,10 @@ async function main() {
     insforge = createClient({ baseUrl: insforgeUrl, anonKey: insforgeAnonKey });
     console.log("Initialized InsForge SDK client.");
   } catch (err) {
-    console.error("Initialization failed:", err.message);
+    console.error(
+      "Initialization failed:",
+      redactTestOutput(err instanceof Error ? err.message : err),
+    );
     process.exit(1);
   }
 
@@ -74,7 +98,10 @@ async function main() {
         );
       }
     } catch (importErr) {
-      console.error(`Failed to import spec file ${file}:`, importErr);
+      console.error(
+        `Failed to import spec file ${file}:`,
+        redactTestOutput(importErr instanceof Error ? importErr.message : importErr),
+      );
     }
   }
 
@@ -93,6 +120,7 @@ async function main() {
     pgClient,
     insforgeUrl,
     insforgeAnonKey,
+    e2eTestPassword,
   };
 
   // Add properties to insforge client itself to support different spec signatures
@@ -141,13 +169,9 @@ async function main() {
     } catch (err) {
       status = "FAIL";
       errorDetail = {
-        message: err.message,
-        stack: err.stack,
+        message: redactTestOutput(err instanceof Error ? err.message : err),
       };
-      console.error(`[ERROR] ${err.message}`);
-      if (err.stack) {
-        console.error(err.stack);
-      }
+      console.error(`[ERROR] ${errorDetail.message}`);
     }
 
     const duration = Date.now() - tcStart;
@@ -205,8 +229,8 @@ async function main() {
   try {
     fs.writeFileSync("e2e-test-report.json", JSON.stringify(report, null, 2), "utf8");
     console.log("Wrote E2E test report to e2e-test-report.json");
-  } catch (writeErr) {
-    console.error("Failed to write e2e-test-report.json:", writeErr.message);
+  } catch {
+    console.error("Failed to write e2e-test-report.json");
   }
 
   // Close database connection
@@ -221,6 +245,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error("Fatal Runner Error:", err);
+  console.error("Fatal Runner Error:", redactTestOutput(err instanceof Error ? err.message : err));
   process.exit(1);
 });

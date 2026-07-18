@@ -2,6 +2,18 @@ import { sendCapiEvent } from "./capi.server";
 
 export type TrackingPayload = Record<string, unknown>;
 
+const CAPI_EVENTS = new Set([
+  "PageView",
+  "ViewContent",
+  "Search",
+  "AddToCart",
+  "InitiateCheckout",
+  "Purchase",
+  "Lead",
+  "CompleteRegistration",
+]);
+const pendingPurchases = new Set<string>();
+
 // Global typings for tracking pixels
 declare global {
   interface Window {
@@ -9,6 +21,7 @@ declare global {
     fbq?: any;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     _fbq?: any;
+    _metaPixelIds?: string[];
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     gtag?: (...args: any[]) => void;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -38,26 +51,30 @@ interface TrackEventParams {
  * Deduplicates Purchase events based on orderId.
  */
 export async function trackEvent({ eventName, payload = {}, eventId, userData }: TrackEventParams) {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined") return { eventId: eventId || "", sent: false };
 
   const id = eventId || uuidv4();
+  let purchaseLockKey: string | null = null;
 
-  // Handle Deduplication for Purchase
   if (eventName === "Purchase" && payload.order_id) {
-    const lockKey = `tracked_purchase_${payload.order_id}`;
-    if (sessionStorage.getItem(lockKey)) {
-      console.warn(`[Tracking] Purchase for order ${payload.order_id} already tracked. Skipping.`);
-      return;
+    purchaseLockKey = `tracked_purchase_${String(payload.order_id).slice(0, 128)}`;
+    try {
+      if (sessionStorage.getItem(purchaseLockKey) || pendingPurchases.has(purchaseLockKey)) {
+        return { eventId: id, sent: false };
+      }
+    } catch {
+      if (pendingPurchases.has(purchaseLockKey)) return { eventId: id, sent: false };
     }
-    sessionStorage.setItem(lockKey, "true");
+    pendingPurchases.add(purchaseLockKey);
   }
 
-  // 1. Meta Pixel
+  let browserEventSent = false;
   if (window.fbq) {
     try {
       window.fbq("track", eventName, payload, { eventID: id });
-    } catch (e) {
-      console.error("[Tracking] Meta Pixel error:", e);
+      browserEventSent = true;
+    } catch {
+      console.error("[Tracking] Meta Pixel event could not be sent.");
     }
   }
 
@@ -65,8 +82,9 @@ export async function trackEvent({ eventName, payload = {}, eventId, userData }:
   if (window.gtag) {
     try {
       window.gtag("event", eventName, payload);
-    } catch (e) {
-      console.error("[Tracking] Google Tag error:", e);
+      browserEventSent = true;
+    } catch {
+      console.error("[Tracking] Google event could not be sent.");
     }
   }
 
@@ -78,8 +96,9 @@ export async function trackEvent({ eventName, payload = {}, eventId, userData }:
         ...payload,
         eventId: id,
       });
-    } catch (e) {
-      console.error("[Tracking] DataLayer error:", e);
+      browserEventSent = true;
+    } catch {
+      console.error("[Tracking] DataLayer event could not be sent.");
     }
   }
 
@@ -87,20 +106,16 @@ export async function trackEvent({ eventName, payload = {}, eventId, userData }:
   if (window.ttq && window.ttq.track) {
     try {
       window.ttq.track(eventName, payload, { event_id: id });
-    } catch (e) {
-      console.error("[Tracking] TikTok Pixel error:", e);
+      browserEventSent = true;
+    } catch {
+      console.error("[Tracking] TikTok event could not be sent.");
     }
   }
 
-  // 5. Server-Side CAPI Event (Legacy support for existing setup)
-  if (
-    eventName === "Purchase" ||
-    eventName === "Lead" ||
-    eventName === "AddToCart" ||
-    eventName === "InitiateCheckout" ||
-    eventName === "ViewContent"
-  ) {
-    let fbp, fbc, clientIp;
+  let capiEventSent = false;
+  if (CAPI_EVENTS.has(eventName)) {
+    let fbp: string | undefined;
+    let fbc: string | undefined;
     const userAgent = window.navigator.userAgent;
     const cookies = document.cookie.split(";");
     for (let i = 0; i < cookies.length; i++) {
@@ -114,7 +129,7 @@ export async function trackEvent({ eventName, payload = {}, eventId, userData }:
     }
 
     try {
-      sendCapiEvent({
+      const response = await sendCapiEvent({
         data: {
           eventName,
           eventId: id,
@@ -125,11 +140,25 @@ export async function trackEvent({ eventName, payload = {}, eventId, userData }:
           customData: payload,
           userData,
         },
-      }).catch(() => {}); // Fire and forget gracefully
-    } catch (error) {
-      // Ignore background errors
+      });
+      capiEventSent = response?.success === true;
+    } catch {
+      capiEventSent = false;
     }
   }
+
+  if (purchaseLockKey) {
+    pendingPurchases.delete(purchaseLockKey);
+    if (browserEventSent || capiEventSent) {
+      try {
+        sessionStorage.setItem(purchaseLockKey, "true");
+      } catch {
+        // The in-memory guard still protects duplicate calls in this page lifecycle.
+      }
+    }
+  }
+
+  return { eventId: id, sent: browserEventSent || capiEventSent };
 }
 
 // Keep legacy alias for backward compatibility across the app

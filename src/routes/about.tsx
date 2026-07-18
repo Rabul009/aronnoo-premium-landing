@@ -25,6 +25,7 @@ export const Route = createFileRoute("/about")({
       },
       { property: "og:title", content: "About Us | Aronnoo Store" },
     ],
+    links: [{ rel: "canonical", href: "https://aronnoo.store/about" }],
   }),
   component: AboutPage,
 });
@@ -85,9 +86,9 @@ const staggerContainer = {
 
 function AboutPage() {
   return (
-    <div className="bg-cream min-h-screen pb-32 overflow-hidden">
+    <div className="bg-cream min-h-screen pb-20 sm:pb-32 overflow-hidden">
       {/* Hero Section */}
-      <div className="relative bg-cocoa-deep text-cream min-h-[80vh] flex items-center justify-center px-4 text-center overflow-hidden rounded-b-[3rem] shadow-2xl">
+      <div className="relative bg-cocoa-deep text-cream min-h-[560px] sm:min-h-[72vh] lg:min-h-[80vh] flex items-center justify-center px-4 text-center overflow-hidden rounded-b-[2rem] sm:rounded-b-[3rem] shadow-2xl">
         <motion.div
           initial={{ scale: 1.1, opacity: 0 }}
           animate={{ scale: 1, opacity: 0.25 }}
@@ -100,44 +101,44 @@ function AboutPage() {
           initial={{ opacity: 0, y: 50 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 1, delay: 0.2, ease: [0.22, 1, 0.36, 1] }}
-          className="relative z-10 mx-auto max-w-4xl flex flex-col items-center mt-20"
+          className="relative z-10 mx-auto max-w-4xl flex flex-col items-center mt-12 sm:mt-20"
         >
           <Badge
             variant="outline"
-            className="mb-8 border-cream/20 text-cream bg-white/5 backdrop-blur-md px-6 py-2 text-sm uppercase tracking-[0.2em]"
+            className="mb-6 sm:mb-8 border-cream/20 text-cream bg-white/5 backdrop-blur-md px-5 sm:px-6 py-2 text-xs sm:text-sm uppercase tracking-[0.16em]"
           >
             Established 2024
           </Badge>
-          <h1 className="font-display text-6xl sm:text-8xl md:text-9xl mb-8 tracking-tighter">
+          <h1 className="font-display text-5xl sm:text-7xl md:text-8xl lg:text-9xl mb-6 sm:mb-8 tracking-normal leading-none">
             Our Story
           </h1>
-          <p className="text-xl sm:text-2xl text-cream/80 max-w-3xl font-light leading-relaxed">
+          <p className="text-base sm:text-xl lg:text-2xl text-cream/80 max-w-3xl font-light leading-relaxed">
             We believe that premium quality shouldn't be a luxury. We curate the finest lifestyle
             products to bring elegance into your everyday.
           </p>
         </motion.div>
       </div>
 
-      <div className="max-w-7xl mx-auto px-6 py-32">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-16 sm:py-24 lg:py-32">
         {/* Mission & Stats Split */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-24 items-center mb-40">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-12 lg:gap-24 items-center mb-20 lg:mb-40">
           <motion.div {...fadeInUp}>
             <div className="inline-flex items-center gap-2 bg-gold/10 text-gold px-4 py-2 rounded-full mb-8">
               <Sparkles className="w-4 h-4" />
               <span className="text-sm font-medium uppercase tracking-wider">Our Mission</span>
             </div>
-            <h2 className="font-display text-5xl sm:text-6xl text-ink mb-8 leading-tight tracking-tight">
+            <h2 className="font-display text-4xl sm:text-6xl text-ink mb-6 sm:mb-8 leading-tight tracking-normal">
               Transforming Ideas <br />
               <span className="text-cocoa italic">Into Reality</span>
             </h2>
-            <p className="text-xl text-mute mb-10 leading-relaxed font-light">
+            <p className="text-base sm:text-xl text-mute mb-8 sm:mb-10 leading-relaxed font-light">
               Founded in 2024, Aronnoo Store started with a simple idea: to create a single
               destination where discerning customers could find everything they need for a refined
               lifestyle. From sustainable fashion to cutting-edge home decor, every item is
               hand-picked by our expert curators.
             </p>
-            <Link to="/shop" search={{ category: "All", q: "" }}>
-              <Button className="group gap-3 bg-ink hover:bg-cocoa text-white rounded-full px-10 py-7 text-lg transition-all duration-300">
+            <Link to="/shop" search={{ category: "All", q: "" }} className="block sm:inline-block">
+              <Button className="group min-h-12 w-full justify-center gap-3 rounded-full bg-ink px-6 py-3 text-sm text-white transition-all duration-300 hover:bg-cocoa sm:w-auto sm:px-10 sm:py-4 sm:text-lg">
                 Explore Our Collection{" "}
                 <ArrowRight className="w-5 h-5 group-hover:translate-x-1 transition-transform" />
               </Button>
@@ -148,20 +149,20 @@ function AboutPage() {
             variants={staggerContainer}
             initial="initial"
             whileInView="whileInView"
-            className="grid grid-cols-2 gap-6 relative"
+            className="grid grid-cols-2 gap-3 sm:gap-6 relative"
           >
             <div className="absolute inset-0 bg-gold/5 blur-3xl rounded-full -z-10" />
             {stats.map((stat, index) => (
               <motion.div
                 variants={fadeInUp}
                 key={index}
-                className="bg-white/80 backdrop-blur-xl border border-border/50 rounded-[2rem] p-8 shadow-[0_8px_30px_rgb(0,0,0,0.04)] hover:shadow-[0_8px_30px_rgb(0,0,0,0.08)] transition-all"
+                className="bg-white/80 backdrop-blur-xl border border-border/50 rounded-2xl sm:rounded-[2rem] p-4 sm:p-8 shadow-[0_8px_30px_rgb(0,0,0,0.04)] hover:shadow-[0_8px_30px_rgb(0,0,0,0.08)] transition-all"
               >
                 <div className="text-cocoa mb-6 bg-cream-dark w-14 h-14 rounded-2xl flex items-center justify-center shadow-inner">
                   {stat.icon}
                 </div>
-                <div className="font-display text-5xl text-ink mb-2">{stat.value}</div>
-                <div className="text-sm font-medium text-mute uppercase tracking-wider">
+                <div className="font-display text-3xl sm:text-5xl text-ink mb-2">{stat.value}</div>
+                <div className="text-[10px] sm:text-sm font-medium text-mute uppercase tracking-[0.12em]">
                   {stat.label}
                 </div>
               </motion.div>
@@ -170,12 +171,12 @@ function AboutPage() {
         </div>
 
         {/* Core Values - Editorial Layout */}
-        <motion.div {...fadeInUp} className="mb-40">
-          <div className="text-center mb-20">
-            <h2 className="font-display text-5xl sm:text-6xl text-ink mb-6 tracking-tight">
+        <motion.div {...fadeInUp} className="mb-20 lg:mb-40">
+          <div className="text-center mb-12 sm:mb-20">
+            <h2 className="font-display text-4xl sm:text-6xl text-ink mb-4 sm:mb-6 tracking-normal">
               What Drives Us
             </h2>
-            <p className="text-mute max-w-2xl mx-auto text-xl font-light">
+            <p className="text-mute max-w-2xl mx-auto text-base sm:text-xl font-light">
               The core principles that guide our curation and define our relationship with our
               community.
             </p>
@@ -191,7 +192,7 @@ function AboutPage() {
               <motion.div
                 variants={fadeInUp}
                 key={index}
-                className={`relative group bg-white rounded-[2.5rem] p-10 shadow-sm border border-border/50 transition-all duration-500 hover:shadow-xl hover:-translate-y-2 overflow-hidden ${index % 2 === 1 ? "lg:translate-y-12" : ""}`}
+                className={`relative group bg-white rounded-3xl lg:rounded-[2.5rem] p-6 sm:p-10 shadow-sm border border-border/50 transition-all duration-500 hover:shadow-xl hover:-translate-y-2 overflow-hidden ${index % 2 === 1 ? "lg:translate-y-12" : ""}`}
               >
                 <div className="absolute top-0 right-0 w-32 h-32 bg-gradient-to-bl from-cream-dark to-transparent opacity-50 rounded-bl-[5rem] transition-transform duration-500 group-hover:scale-110" />
                 <div className="w-16 h-16 bg-cream-dark rounded-2xl flex items-center justify-center text-cocoa mb-8 relative z-10 transition-transform duration-500 group-hover:scale-110 group-hover:rotate-3">
@@ -212,10 +213,10 @@ function AboutPage() {
         <motion.div {...fadeInUp}>
           <div className="flex flex-col md:flex-row justify-between items-end mb-16 gap-8">
             <div>
-              <h2 className="font-display text-5xl sm:text-6xl text-ink mb-6 tracking-tight">
+              <h2 className="font-display text-4xl sm:text-6xl text-ink mb-4 sm:mb-6 tracking-normal">
                 Meet Our Team
               </h2>
-              <p className="text-mute max-w-xl text-xl font-light">
+              <p className="text-mute max-w-xl text-base sm:text-xl font-light">
                 A team of passionate innovators committed to making a difference through curation
                 and creativity.
               </p>
@@ -223,7 +224,7 @@ function AboutPage() {
             <span
               role="button"
               onClick={(e) => e.preventDefault()}
-              className="inline-flex items-center justify-center rounded-full px-8 py-2 border border-cocoa/20 text-cocoa hover:bg-cocoa hover:text-white transition-colors text-sm font-medium cursor-pointer"
+              className="inline-flex min-h-11 items-center justify-center rounded-full px-8 border border-cocoa/20 text-cocoa hover:bg-cocoa hover:text-white transition-colors text-sm font-medium cursor-pointer"
             >
               Join Our Team
             </span>

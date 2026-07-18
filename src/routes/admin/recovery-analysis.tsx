@@ -73,7 +73,7 @@ function AdminRecoveryAnalysis() {
         setStats(newStats);
       }
     } catch (err) {
-      console.error("Failed to fetch recovery stats:", err);
+      console.error("Failed to fetch recovery statistics");
     } finally {
       if (!isBackground) setLoading(false);
     }

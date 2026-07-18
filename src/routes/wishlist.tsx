@@ -7,6 +7,12 @@ import { ProductCard } from "../components/ProductCard";
 import { useAuth } from "../lib/auth";
 
 export const Route = createFileRoute("/wishlist")({
+  head: () => ({
+    meta: [
+      { title: "Your Wishlist | Aronnoo Store" },
+      { name: "robots", content: "noindex, nofollow, noarchive" },
+    ],
+  }),
   component: WishlistPage,
 });
 
@@ -33,7 +39,7 @@ function WishlistPage() {
         if (error) throw error;
         setProducts(data || []);
       } catch (err) {
-        console.error("Failed to fetch wishlist products", err);
+        console.error("Failed to fetch wishlist products");
       } finally {
         setLoading(false);
       }
@@ -44,7 +50,7 @@ function WishlistPage() {
 
   return (
     <div className="bg-cream min-h-screen pb-20">
-      <div className="bg-cocoa-deep text-cream py-16 px-4 text-center">
+      <div className="bg-cocoa-deep text-cream py-12 sm:py-16 px-4 text-center">
         <h1 className="font-display text-4xl sm:text-5xl">Your Wishlist</h1>
         <p className="mt-4 text-cream/70 max-w-lg mx-auto">
           {wishlistIds.length > 0
@@ -53,7 +59,7 @@ function WishlistPage() {
         </p>
       </div>
 
-      <div className="mx-auto max-w-7xl px-4 py-16 lg:px-8">
+      <div className="mx-auto max-w-7xl px-4 py-10 sm:py-16 lg:px-8">
         {!user && wishlistIds.length > 0 && (
           <div className="mb-8 rounded-xl bg-gold/10 p-4 text-sm text-cocoa-deep text-center">
             Sign in to save your wishlist across devices!
@@ -72,13 +78,13 @@ function WishlistPage() {
             </Link>
           </div>
         ) : loading ? (
-          <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 sm:gap-6 lg:grid-cols-4">
             {[...Array(wishlistIds.length)].map((_, i) => (
               <div key={i} className="aspect-[4/5] rounded-2xl bg-border/40 animate-pulse" />
             ))}
           </div>
         ) : (
-          <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 sm:gap-6 lg:grid-cols-4">
             {products.map((product) => (
               <ProductCard key={product.id} product={product} />
             ))}

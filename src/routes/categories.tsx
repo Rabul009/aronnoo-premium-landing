@@ -15,6 +15,7 @@ export const Route = createFileRoute("/categories")({
       { property: "og:title", content: "Browse Categories | Aronnoo Store" },
       { property: "og:description", content: "Browse Aronnoo Store by category." },
     ],
+    links: [{ rel: "canonical", href: "https://aronnoo.store/categories" }],
   }),
   component: CategoriesPage,
 });
@@ -57,7 +58,7 @@ function CategoriesPage() {
           .order("name");
         if (data) setCategories(data);
       } catch (err) {
-        console.error("Failed to fetch categories:", err);
+        console.error("Failed to fetch categories");
         setError("Something went wrong while loading categories. Please try again later.");
       } finally {
         setLoading(false);
@@ -69,7 +70,7 @@ function CategoriesPage() {
   return (
     <div className="bg-cream min-h-screen pb-24">
       {/* Premium Hero Section */}
-      <div className="bg-gradient-to-br from-cocoa-deep to-cocoa text-cream py-20 px-4 text-center relative overflow-hidden">
+      <div className="bg-gradient-to-br from-cocoa-deep to-cocoa text-cream py-14 sm:py-20 px-4 text-center relative overflow-hidden">
         <div className="absolute inset-0 opacity-20 bg-[radial-gradient(circle_at_top,_var(--tw-gradient-stops))] from-gold via-transparent to-transparent" />
         <div className="absolute inset-0 opacity-15 [background:radial-gradient(circle_at_20%_20%,rgba(212,175,55,0.45),transparent_28%),radial-gradient(circle_at_80%_0%,rgba(255,255,255,0.18),transparent_24%)]" />
         <div className="relative z-10">
@@ -83,7 +84,7 @@ function CategoriesPage() {
         </div>
       </div>
 
-      <div className="mx-auto max-w-7xl px-4 py-12 lg:px-8 -mt-8 relative z-20">
+      <div className="mx-auto max-w-7xl px-4 py-8 sm:py-12 lg:px-8 -mt-8 relative z-20">
         {error ? (
           <div className="col-span-full py-24 px-4 flex flex-col items-center justify-center text-center bg-white rounded-3xl border border-red-200 shadow-sm">
             <div className="w-20 h-20 bg-red-50 rounded-full flex items-center justify-center mb-6">
@@ -93,20 +94,20 @@ function CategoriesPage() {
             <p className="text-mute max-w-md mx-auto">{error}</p>
           </div>
         ) : loading ? (
-          <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-6">
+          <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-6">
             {/* Render 8 skeletons for grid fill */}
             {[...Array(8)].map((_, i) => (
               <CategorySkeleton key={i} />
             ))}
           </div>
         ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-6">
+          <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-6">
             {categories.map((cat) => (
               <Link
                 key={cat.id}
                 to="/shop"
                 search={{ category: cat.name, q: undefined }}
-                className="group relative overflow-hidden rounded-3xl shadow-sm hover:shadow-2xl hover:shadow-cocoa/20 transition-all duration-500 aspect-square sm:aspect-[4/5] flex flex-col justify-end text-white border border-border/30 bg-white"
+                className="group relative overflow-hidden rounded-2xl sm:rounded-3xl shadow-sm hover:shadow-2xl hover:shadow-cocoa/20 transition-all duration-500 aspect-square sm:aspect-[4/5] flex flex-col justify-end text-white border border-border/30 bg-white"
               >
                 <img
                   src={cat.image_url || "/images/categories/accessories.webp"}
@@ -123,9 +124,9 @@ function CategoriesPage() {
                 <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/40 to-transparent opacity-80 transition-opacity duration-500 group-hover:opacity-95" />
 
                 {/* Content Area with Glassmorphism */}
-                <div className="relative z-10 p-4 sm:p-6 pb-5 sm:pb-8">
-                  <div className="backdrop-blur-md bg-black/20 p-4 rounded-2xl border border-white/10 transform transition-transform duration-500 group-hover:-translate-y-2">
-                    <h3 className="font-display text-xl sm:text-2xl md:text-3xl font-semibold mb-1 tracking-wide">
+                <div className="relative z-10 p-2.5 sm:p-6 pb-3 sm:pb-8">
+                  <div className="backdrop-blur-md bg-black/20 p-3 sm:p-4 rounded-xl sm:rounded-2xl border border-white/10 transform transition-transform duration-500 group-hover:-translate-y-2">
+                    <h3 className="font-display text-base sm:text-2xl md:text-3xl font-semibold mb-1 tracking-normal leading-tight">
                       {cat.name}
                     </h3>
                     <p className="text-xs sm:text-sm text-white/80 font-medium flex items-center gap-1.5 opacity-0 -translate-x-4 transition-all duration-300 group-hover:opacity-100 group-hover:translate-x-0">

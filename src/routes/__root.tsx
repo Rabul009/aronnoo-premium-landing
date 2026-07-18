@@ -6,14 +6,13 @@ import {
   useRouter,
   HeadContent,
   Scripts,
-  ScrollRestoration,
 } from "@tanstack/react-router";
 import { useEffect, type ReactNode } from "react";
 
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
 import { AuthProvider } from "../lib/auth";
-import { trackEvent } from "../lib/tracking";
+import { useCartStore } from "../store/cartStore";
 import { Header } from "../components/Header";
 import { Footer } from "../components/Footer";
 import { MetaPixel } from "../components/MetaPixel";
@@ -43,7 +42,7 @@ function NotFoundComponent() {
 }
 
 function ErrorComponent({ error, reset }: { error: Error; reset: () => void }) {
-  console.error(error);
+  console.error("Application route failed");
   const router = useRouter();
   useEffect(() => {
     reportLovableError(error, { boundary: "tanstack_root_error_component" });
@@ -141,10 +140,8 @@ function RootComponent() {
   const isAdminRoute = router.state.location.pathname.startsWith("/admin");
 
   useEffect(() => {
-    if (!isAdminRoute) {
-      trackEvent({ eventName: "PageView" });
-    }
-  }, [router.state.location.pathname, isAdminRoute]);
+    void useCartStore.persist.rehydrate();
+  }, []);
 
   return (
     <QueryClientProvider client={queryClient}>
@@ -153,12 +150,11 @@ function RootComponent() {
           {!isAdminRoute && <Header />}
           <main className="flex-1">
             {/* Meta Pixel Native Support (Legacy settings) */}
-            <MetaPixel />
+            {!isAdminRoute && <MetaPixel />}
 
             {/* Global Custom Scripts Injection */}
-            <CustomTracking />
+            {!isAdminRoute && <CustomTracking />}
 
-            <ScrollRestoration />
             {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
             <Outlet />
           </main>

@@ -4,6 +4,7 @@ import { Product } from "../types";
 import { useWishlistStore } from "../store/wishlistStore";
 import { useCartStore } from "../store/cartStore";
 import { useAuth } from "../lib/auth";
+import { getPrimaryImage } from "../lib/imageUtils";
 import { trackEvent } from "../lib/tracking";
 import { toast } from "sonner";
 
@@ -31,8 +32,7 @@ export function ProductCard({ product }: { product: Product }) {
   const addItem = useCartStore((state) => state.addItem);
 
   const isWished = wishlistIds.includes(product.id);
-  const imageUrl =
-    product.image_url || (product.images && product.images.length > 0 ? product.images[0] : "");
+  const imageUrl = getPrimaryImage(product);
 
   return (
     <div className="group relative flex flex-col justify-between overflow-hidden rounded-2xl sm:rounded-3xl bg-white transition-all duration-300 hover:shadow-xl hover:shadow-cocoa/5 border border-border/50 hover:border-gold/30">
@@ -47,7 +47,7 @@ export function ProductCard({ product }: { product: Product }) {
             toast.success("Added to wishlist");
           }
         }}
-        className="absolute right-2 top-2 sm:right-4 sm:top-4 z-20 grid h-8 w-8 sm:h-10 sm:w-10 place-items-center rounded-full bg-white/90 text-mute shadow-sm backdrop-blur transition-all duration-300 hover:scale-110 active:scale-95"
+        className="absolute right-2 top-2 sm:right-4 sm:top-4 z-20 grid h-11 w-11 place-items-center rounded-full bg-white/90 text-mute shadow-sm backdrop-blur transition-all duration-300 hover:scale-105 active:scale-95"
         aria-label="Toggle Wishlist"
       >
         <Heart
@@ -60,7 +60,7 @@ export function ProductCard({ product }: { product: Product }) {
         <Link
           to={`/product/$id`}
           params={{ id: product.id }}
-          className="block h-full w-full overflow-hidden rounded-xl sm:rounded-2xl"
+          className="block h-full w-full overflow-hidden rounded-xl sm:rounded-2xl focus-visible:outline-offset-[-3px]"
         >
           {imageUrl ? (
             <img
@@ -95,20 +95,22 @@ export function ProductCard({ product }: { product: Product }) {
           <Link
             to={`/product/$id`}
             params={{ id: product.id }}
-            className="text-[9px] sm:text-[10px] font-semibold uppercase tracking-widest text-mute hover:text-gold transition-colors truncate pr-1"
+            className="inline-flex min-h-7 max-w-full items-center text-[10px] sm:text-[11px] font-semibold uppercase tracking-[0.14em] text-mute hover:text-gold transition-colors truncate pr-1"
           >
             {product.category || "Uncategorized"}
           </Link>
           <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             <Stars rating={product.rating || 5} />
-            <span className="text-[9px] sm:text-[10px] text-mute font-medium hidden sm:inline-block">({product.reviews || 0})</span>
+            <span className="text-[9px] sm:text-[10px] text-mute font-medium hidden sm:inline-block">
+              ({product.reviews || 0})
+            </span>
           </div>
         </div>
 
         <Link
           to={`/product/$id`}
           params={{ id: product.id }}
-          className="mb-1 sm:mb-2 font-display text-sm sm:text-lg lg:text-xl text-ink hover:text-gold transition-colors line-clamp-2 min-h-[40px] sm:min-h-[48px] lg:min-h-[56px] leading-tight sm:leading-normal"
+          className="mb-1 sm:mb-2 font-display text-[15px] sm:text-lg lg:text-xl text-ink hover:text-gold transition-colors line-clamp-2 min-h-[44px] sm:min-h-[48px] lg:min-h-[56px] leading-tight sm:leading-normal"
         >
           {product.name}
         </Link>
@@ -132,7 +134,7 @@ export function ProductCard({ product }: { product: Product }) {
               e.stopPropagation();
               if (product.stock === 0) return;
               addItem(product);
-              trackEvent({
+              void trackEvent({
                 eventName: "AddToCart",
                 payload: {
                   content_ids: [product.id],
@@ -149,7 +151,7 @@ export function ProductCard({ product }: { product: Product }) {
               });
             }}
             disabled={product.stock === 0}
-            className={`w-full text-xs sm:text-sm font-semibold py-2 sm:py-3 rounded-lg sm:rounded-xl flex items-center justify-center gap-1.5 sm:gap-2 transition-all duration-300 group/btn ${
+            className={`min-h-11 w-full text-xs sm:text-sm font-semibold rounded-lg sm:rounded-xl flex items-center justify-center gap-1.5 sm:gap-2 transition-all duration-300 group/btn ${
               product.stock === 0
                 ? "bg-slate-100 text-mute cursor-not-allowed"
                 : "bg-cream text-cocoa-deep hover:bg-cocoa hover:text-cream active:scale-95 border border-cocoa/20"

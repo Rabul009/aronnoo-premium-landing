@@ -77,7 +77,7 @@ function AdminDashboard() {
         _cachedDashboardMetrics = newMetrics;
         setMetrics(newMetrics);
       } catch (err) {
-        console.error("Dashboard fetch error", err);
+        console.error("Dashboard data could not be loaded");
       } finally {
         if (!isBackground) setLoading(false);
       }
@@ -188,7 +188,7 @@ function AdminDashboard() {
             <h2 className="text-xl font-display font-semibold text-ink">Recent Orders</h2>
             <p className="text-sm text-mute mt-1">Latest transactions across your store.</p>
           </div>
-          <button className="text-sm font-semibold text-gold hover:text-cocoa-deep transition-colors flex items-center gap-1">
+          <button className="inline-flex min-h-11 items-center gap-1 rounded-xl px-2 text-sm font-semibold text-gold hover:text-cocoa-deep transition-colors">
             View All <ArrowRight className="w-4 h-4" />
           </button>
         </div>

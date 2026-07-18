@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useRouterState } from "@tanstack/react-router";
-import { insforge } from "../lib/insforge";
+import { getPublicStoreSettings } from "../lib/settings.server";
+import { appendSanitizedTrackingSnippet } from "../lib/trackingSanitizer";
 
 let _cachedSettings: {
   tracking_enabled: boolean;
@@ -22,23 +23,13 @@ export function CustomTracking() {
       if (_cachedSettings) return;
 
       try {
-        const { data, error } = await insforge.database
-          .from("store_settings")
-          .select("tracking_enabled,tracking_header_code,tracking_body_code,tracking_footer_code")
-          .limit(1)
-          .single();
-
-        if (error) {
-          console.error("Failed to fetch tracking settings", error);
-          return;
-        }
-
+        const data = await getPublicStoreSettings();
         if (data) {
           _cachedSettings = data as NonNullable<typeof _cachedSettings>;
           setSettings(_cachedSettings);
         }
-      } catch (err) {
-        console.error("Error fetching tracking settings", err);
+      } catch {
+        console.error("Failed to fetch tracking settings");
       } finally {
         setIsLoaded(true);
       }
@@ -57,40 +48,13 @@ export function CustomTracking() {
     if ((window as unknown as Record<string, unknown>)._customTrackingInjected) return;
     (window as unknown as Record<string, unknown>)._customTrackingInjected = true;
 
-    const createAndAppendSnippet = (
-      code: string | null,
-      target: "head" | "bodyStart" | "bodyEnd",
-    ) => {
-      if (!code || !code.trim()) return;
-
-      // We use a DocumentFragment and Range to parse the string into DOM nodes
-      // This allows <script>, <noscript>, <iframe> etc. to be properly constructed and executed by the browser
-      try {
-        const range = document.createRange();
-        // Set the context for parsing based on target
-        if (target === "head") {
-          range.selectNode(document.head);
-        } else {
-          range.selectNode(document.body);
-        }
-
-        const fragment = range.createContextualFragment(code);
-
-        if (target === "head") {
-          document.head.appendChild(fragment);
-        } else if (target === "bodyStart") {
-          document.body.insertBefore(fragment, document.body.firstChild);
-        } else if (target === "bodyEnd") {
-          document.body.appendChild(fragment);
-        }
-      } catch (err) {
-        console.error(`Failed to inject custom tracking code (${target}):`, err);
-      }
-    };
-
-    createAndAppendSnippet(settings.tracking_header_code, "head");
-    createAndAppendSnippet(settings.tracking_body_code, "bodyStart");
-    createAndAppendSnippet(settings.tracking_footer_code, "bodyEnd");
+    try {
+      appendSanitizedTrackingSnippet(settings.tracking_header_code, document.head);
+      appendSanitizedTrackingSnippet(settings.tracking_body_code, document.body, "start");
+      appendSanitizedTrackingSnippet(settings.tracking_footer_code, document.body);
+    } catch {
+      console.error("Failed to inject sanitized tracking snippets");
+    }
   }, [isLoaded, settings, isAdminRoute]);
 
   // This component doesn't render anything visible

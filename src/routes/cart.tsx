@@ -1,9 +1,16 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useCartStore } from "../store/cartStore";
+import { getPrimaryImage } from "../lib/imageUtils";
 import { Trash2, Minus, Plus, ArrowRight } from "lucide-react";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/cart")({
+  head: () => ({
+    meta: [
+      { title: "Your Cart | Aronnoo Store" },
+      { name: "robots", content: "noindex, nofollow, noarchive" },
+    ],
+  }),
   component: CartPage,
 });
 
@@ -34,22 +41,21 @@ function CartPage() {
             </Link>
           </div>
         ) : (
-          <div className="grid gap-12 lg:grid-cols-3">
+          <div className="grid gap-8 lg:grid-cols-3 lg:gap-12">
             {/* Cart Items */}
             <div className="lg:col-span-2 space-y-6">
               {items.map((item) => {
-                const imageUrl =
-                  item.product.image_url || (item.product.images && item.product.images[0]) || "";
+                const imageUrl = getPrimaryImage(item.product);
 
                 return (
                   <div
                     key={item.product.id}
-                    className="flex flex-row gap-4 sm:gap-6 border border-border/60 bg-white p-4 rounded-2xl shadow-sm"
+                    className="flex flex-row gap-3 sm:gap-6 border border-border/60 bg-white p-3 sm:p-4 rounded-2xl shadow-sm"
                   >
                     <Link
                       to={`/product/$id`}
                       params={{ id: item.product.id }}
-                      className="w-20 h-20 sm:w-32 sm:h-32 shrink-0 rounded-xl bg-cream-dark overflow-hidden relative"
+                      className="w-20 h-24 sm:w-32 sm:h-32 shrink-0 rounded-xl bg-cream overflow-hidden relative"
                     >
                       {imageUrl ? (
                         <img
@@ -65,12 +71,12 @@ function CartPage() {
                     </Link>
 
                     <div className="flex flex-1 flex-col justify-between">
-                      <div className="flex justify-between items-start gap-4">
+                      <div className="flex justify-between items-start gap-3 sm:gap-4">
                         <div className="flex-1">
                           <Link
                             to={`/product/$id`}
                             params={{ id: item.product.id }}
-                            className="font-display text-xl text-ink hover:text-gold transition line-clamp-2"
+                            className="font-display text-base sm:text-xl text-ink hover:text-gold transition line-clamp-2 leading-tight"
                           >
                             {item.product.name}
                           </Link>
@@ -85,20 +91,21 @@ function CartPage() {
                               description: item.product.name,
                             });
                           }}
-                          className="text-mute hover:text-red-500 transition p-2 bg-red-50 hover:bg-red-100 rounded-full"
+                          className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-red-50 text-mute transition hover:bg-red-100 hover:text-red-500"
                           aria-label="Remove item"
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>
                       </div>
 
-                      <div className="flex items-center justify-between mt-4">
+                      <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                         <div className="flex items-center rounded-full border border-border bg-white h-12 w-32">
                           <button
                             onClick={() =>
                               updateQuantity(item.product.id, Math.max(1, item.quantity - 1))
                             }
                             className="grid flex-1 place-items-center h-full text-mute transition hover:text-ink active:scale-95"
+                            aria-label="Decrease quantity"
                           >
                             <Minus className="h-4 w-4" />
                           </button>
@@ -106,14 +113,20 @@ function CartPage() {
                             {item.quantity}
                           </span>
                           <button
-                            onClick={() => updateQuantity(item.product.id, Math.min(item.quantity + 1, item.product.stock ?? 999))}
+                            onClick={() =>
+                              updateQuantity(
+                                item.product.id,
+                                Math.min(item.quantity + 1, item.product.stock ?? 999),
+                              )
+                            }
                             className="grid flex-1 place-items-center h-full text-mute transition hover:text-ink active:scale-95"
+                            aria-label="Increase quantity"
                           >
                             <Plus className="h-4 w-4" />
                           </button>
                         </div>
 
-                        <div className="font-semibold text-cocoa-deep text-lg">
+                        <div className="font-semibold text-cocoa-deep text-lg sm:text-right">
                           ৳{(item.product.price * item.quantity).toFixed(2)}
                         </div>
                       </div>
@@ -125,7 +138,7 @@ function CartPage() {
 
             {/* Order Summary */}
             <div className="lg:col-span-1">
-              <div className="rounded-2xl border border-border bg-white p-6 sticky top-24 shadow-sm">
+              <div className="rounded-2xl border border-border bg-white p-5 sm:p-6 lg:sticky lg:top-24 shadow-sm">
                 <h3 className="font-display text-2xl text-ink mb-6">Order Summary</h3>
 
                 <div className="space-y-4 text-sm mb-6 border-b border-border pb-6">
@@ -150,7 +163,7 @@ function CartPage() {
 
                 <Link
                   to="/checkout"
-                  className="flex w-full items-center justify-center gap-2 rounded-full bg-cocoa-deep px-6 py-4 text-sm font-semibold text-cream transition hover:bg-cocoa shadow-md"
+                  className="flex min-h-12 w-full items-center justify-center gap-2 rounded-full bg-cocoa-deep px-6 text-sm font-semibold text-cream transition hover:bg-cocoa shadow-md"
                 >
                   Proceed to Checkout <ArrowRight className="h-4 w-4" />
                 </Link>

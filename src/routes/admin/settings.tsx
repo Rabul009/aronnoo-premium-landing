@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState, useCallback } from "react";
-import { insforge } from "../../lib/insforge";
+import { getClientAccessToken } from "../../lib/insforge";
 import {
   Loader2,
   Save,
@@ -21,6 +21,7 @@ import {
   Zap,
 } from "lucide-react";
 import { saveMetaSettings, sendCapiEvent } from "../../lib/capi.server";
+import { getAdminStoreSettings, saveStoreSettings } from "../../lib/settings.server";
 import { getErrorMessage } from "../../lib/utils";
 import { toast } from "sonner";
 
@@ -101,10 +102,7 @@ function Toggle({
   onChange: (val: boolean) => void;
   size?: "sm" | "lg";
 }) {
-  const dims =
-    size === "lg"
-      ? "w-12 h-6 after:h-5 after:w-5"
-      : "w-10 h-5 after:h-4 after:w-4";
+  const dims = size === "lg" ? "w-12 h-6 after:h-5 after:w-5" : "w-11 h-6 after:h-5 after:w-5";
   return (
     <div className="relative shrink-0">
       <input
@@ -114,7 +112,7 @@ function Toggle({
         onChange={(e) => onChange(e.target.checked)}
       />
       <div
-        className={`${dims} bg-slate-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:transition-all peer-checked:bg-blue-600 cursor-pointer`}
+        className={`${dims} bg-slate-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:transition-all peer-checked:bg-gold cursor-pointer`}
       />
     </div>
   );
@@ -147,15 +145,12 @@ function AdminSettings() {
 
   async function fetchSettings(isBackground = false) {
     if (!isBackground && !_cachedAdminSettings) setLoading(true);
-    const { data, error } = await insforge.database
-      .from("store_settings")
-      .select(
-        "id,store_name,contact_email,contact_phone,currency,maintenance_mode,theme,meta_pixel_enabled,meta_pixel_id,meta_capi_enabled,meta_capi_token,meta_test_event_code,meta_advanced_matching,meta_debug_logging,tracking_header_code,tracking_footer_code,tracking_body_code,tracking_enabled",
-      )
-      .limit(1)
-      .single();
+    const result = await getAdminStoreSettings({
+      data: { authToken: getClientAccessToken() },
+    });
+    const data = result.success ? result.settings : null;
 
-    if (!error && data) {
+    if (data) {
       const adjustedData = {
         ...data,
         meta_capi_token: data.meta_capi_token ? TOKEN_MASK : "",
@@ -166,10 +161,12 @@ function AdminSettings() {
       _cachedCapiTokenInput = tokenInput;
       setCapiTokenInput(tokenInput);
       setIsTokenModified(false);
-    } else if (!data) {
+    } else if (result.success) {
       setSettings(defaultSettings);
       setCapiTokenInput("");
       setIsTokenModified(true);
+    } else {
+      toast.error(result.error || "Settings could not be loaded.");
     }
     if (!isBackground) setLoading(false);
   }
@@ -191,7 +188,9 @@ function AdminSettings() {
         });
       } else {
         toast.error("Test Connection Failed", {
-          description: (res && res.reason) + (res && res.error ? " — " + res.error : ""),
+          description: res.reason
+            ? `${res.reason}${res.error ? ` — ${res.error}` : ""}`
+            : res.error || "Unknown error",
         });
       }
     } catch (err: unknown) {
@@ -277,7 +276,8 @@ function AdminSettings() {
       setShowPasteModal(false);
     } else {
       toast.error("Could not extract Pixel ID", {
-        description: "Make sure you pasted the full Meta Pixel Code snippet containing fbq('init', '...').",
+        description:
+          "Make sure you pasted the full Meta Pixel Code snippet containing fbq('init', '...').",
       });
     }
   }, [pasteSnippet, pixelIds, addPixelId]);
@@ -287,35 +287,38 @@ function AdminSettings() {
     if (!settings) return;
     setSaving(true);
     try {
-      if (settings.id) {
-        await insforge.database
-          .from("store_settings")
-          .update({
+      const authToken = getClientAccessToken();
+      const storeResult = await saveStoreSettings({
+        data: {
+          authToken,
+          settings: {
+            id: settings.id,
             store_name: settings.store_name,
             contact_email: settings.contact_email,
             contact_phone: settings.contact_phone,
             currency: settings.currency,
             maintenance_mode: settings.maintenance_mode,
             theme: settings.theme,
-            // FIX: Also save tracking code fields
             tracking_header_code: settings.tracking_header_code || null,
             tracking_footer_code: settings.tracking_footer_code || null,
             tracking_body_code: settings.tracking_body_code || null,
             tracking_enabled: settings.tracking_enabled,
-          })
-          .eq("id", settings.id);
-      } else {
-        const { data } = await insforge.database
-          .from("store_settings")
-          .insert([settings])
-          .select()
-          .single();
-        if (data) setSettings(data);
+          },
+        },
+      });
+
+      if (!storeResult.success) {
+        throw new Error(storeResult.error || "Settings could not be saved.");
+      }
+
+      if (storeResult.settings?.id && !settings.id) {
+        setSettings((prev) => (prev ? { ...prev, id: storeResult.settings.id } : prev));
       }
 
       // Save Meta Settings via Server Function
-      await saveMetaSettings({
+      const metaResult = await saveMetaSettings({
         data: {
+          authToken,
           pixelEnabled: settings.meta_pixel_enabled || false,
           pixelId: settings.meta_pixel_id || "",
           capiEnabled: settings.meta_capi_enabled || false,
@@ -325,6 +328,9 @@ function AdminSettings() {
           debugLogging: settings.meta_debug_logging || false,
         },
       });
+      if (!metaResult.success) {
+        throw new Error(metaResult.error || "Meta settings could not be saved.");
+      }
 
       if (isTokenModified) {
         if (settings.meta_capi_token) {
@@ -343,7 +349,7 @@ function AdminSettings() {
         description: "All changes have been applied.",
       });
     } catch (err) {
-      console.error("Failed to save settings", err);
+      console.error("Failed to save store settings");
       toast.error("Failed to save settings", {
         description: getErrorMessage(err, "Please try again."),
       });
@@ -526,7 +532,7 @@ function AdminSettings() {
             META PIXEL & MARKETING TRACKING CARD
             ════════════════════════════════════════════════════════════════════ */}
         <section className="bg-white rounded-3xl shadow-sm border border-border/50 overflow-hidden">
-          <div className="p-6 border-b border-border/50 bg-slate-50/50 flex items-center justify-between gap-3">
+          <div className="p-5 sm:p-6 border-b border-border/50 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
             <div className="flex items-center gap-3">
               <div className="h-10 w-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center border border-blue-100 shrink-0">
                 <Activity className="h-5 w-5" />
@@ -554,7 +560,7 @@ function AdminSettings() {
             </button>
           </div>
 
-          <div className="p-6 sm:p-8 space-y-8">
+          <div className="p-5 sm:p-8 space-y-8">
             {/* ── Browser Pixel Settings ── */}
             <div className="space-y-6">
               <h3 className="font-semibold text-ink text-sm border-b pb-2">
@@ -634,14 +640,14 @@ function AdminSettings() {
                       <div className="flex flex-col sm:flex-row gap-2 pt-1">
                         <button
                           onClick={() => addPixelId()}
-                          className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-dashed border-blue-300 text-blue-600 text-sm font-medium hover:bg-blue-50 transition-colors min-h-[44px] w-full sm:w-auto"
+                          className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-dashed border-gold/50 text-cocoa-deep text-sm font-medium hover:bg-gold/10 transition-colors min-h-[44px] w-full sm:w-auto"
                         >
                           <Plus className="w-4 h-4" />
                           Add Pixel ID
                         </button>
                         <button
                           onClick={() => setShowPasteModal(true)}
-                          className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-dashed border-violet-300 text-violet-600 text-sm font-medium hover:bg-violet-50 transition-colors min-h-[44px] w-full sm:w-auto"
+                          className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-dashed border-cocoa/30 text-cocoa text-sm font-medium hover:bg-cream transition-colors min-h-[44px] w-full sm:w-auto"
                         >
                           <ClipboardPaste className="w-4 h-4" />
                           Paste Pixel Code
@@ -653,8 +659,10 @@ function AdminSettings() {
                       <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                       <span>
                         Find your Pixel ID in{" "}
-                        <span className="font-semibold">Meta Events Manager → Data Sources → Your Pixel → Settings</span>.
-                        It's a 15-16 digit number. All standard events (PageView, AddToCart,
+                        <span className="font-semibold">
+                          Meta Events Manager → Data Sources → Your Pixel → Settings
+                        </span>
+                        . It's a 15-16 digit number. All standard events (PageView, AddToCart,
                         Purchase, etc.) will automatically fire to every pixel listed here.
                       </span>
                     </p>
@@ -686,11 +694,16 @@ function AdminSettings() {
                 <div className="space-y-5">
                   <div>
                     <label className="text-xs font-bold text-mute uppercase tracking-wider mb-2 block">
-                      CAPI Access Token{pixelIds.length > 1 ? "s (comma separated for multiple pixels)" : ""}
+                      CAPI Access Token
+                      {pixelIds.length > 1 ? "s (comma separated for multiple pixels)" : ""}
                     </label>
                     <input
                       type="password"
-                      placeholder={pixelIds.length > 1 ? "e.g. EAAB123..., EAAB456..." : "e.g. EAAB123..."}
+                      placeholder={
+                        pixelIds.length > 1
+                          ? "Paste one CAPI token per pixel"
+                          : "Paste CAPI access token"
+                      }
                       value={capiTokenInput}
                       onChange={(e) => handleCapiTokenChange(e.target.value)}
                       className="w-full rounded-xl border border-border px-4 py-3 text-sm focus:border-blue-500 focus:ring-4 focus:ring-blue-100 outline-none transition-all font-medium text-ink bg-white shadow-sm"
@@ -698,7 +711,8 @@ function AdminSettings() {
                     <p className="text-xs text-mute mt-1.5 flex items-start gap-1.5">
                       <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                       Token is encrypted in the database via PGP. Never exposed in frontend source.
-                      {pixelIds.length > 1 && " Provide one token per pixel (comma-separated), or a single token if all pixels share the same one."}
+                      {pixelIds.length > 1 &&
+                        " Provide one token per pixel (comma-separated), or a single token if all pixels share the same one."}
                     </p>
                   </div>
 
@@ -781,13 +795,11 @@ function AdminSettings() {
             )}
           </div>
         </section>
-
-
       </div>
 
       {/* Sticky Save Bar */}
       <div
-        className={`sticky bottom-6 z-50 mt-8 p-4 bg-white/90 backdrop-blur-lg border border-border/50 rounded-2xl shadow-xl transform transition-all duration-300 ${hasChanges ? "translate-y-0 opacity-100" : "translate-y-8 opacity-0 pointer-events-none"}`}
+        className={`sticky bottom-3 sm:bottom-6 z-50 mt-8 p-3 sm:p-4 bg-white/90 backdrop-blur-lg border border-border/50 rounded-2xl shadow-xl transform transition-all duration-300 ${hasChanges ? "translate-y-0 opacity-100" : "translate-y-8 opacity-0 pointer-events-none"}`}
       >
         <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="text-sm font-medium text-ink text-center sm:text-left">
@@ -824,7 +836,7 @@ function AdminSettings() {
                   setShowPasteModal(false);
                   setPasteSnippet("");
                 }}
-                className="h-9 w-9 flex items-center justify-center rounded-lg hover:bg-slate-100 transition-colors"
+                className="h-11 w-11 flex items-center justify-center rounded-lg hover:bg-slate-100 transition-colors"
                 aria-label="Close modal"
               >
                 <X className="w-5 h-5 text-mute" />
@@ -855,7 +867,9 @@ function AdminSettings() {
                   ) : (
                     <div className="flex items-center gap-2 text-amber-700 bg-amber-50 p-3 rounded-lg border border-amber-200">
                       <Info className="w-4 h-4 shrink-0" />
-                      <span>No Pixel ID found yet. Make sure the code contains fbq('init', '...')</span>
+                      <span>
+                        No Pixel ID found yet. Make sure the code contains fbq('init', '...')
+                      </span>
                     </div>
                   )}
                 </div>
@@ -874,7 +888,7 @@ function AdminSettings() {
               <button
                 onClick={handlePasteExtract}
                 disabled={!pasteSnippet || !extractPixelIdFromSnippet(pasteSnippet)}
-                className="px-5 py-2.5 rounded-xl bg-blue-600 text-white text-sm font-bold hover:bg-blue-700 transition-colors disabled:opacity-50 min-h-[44px] flex items-center gap-2"
+                className="px-5 py-2.5 rounded-xl bg-cocoa-deep text-cream text-sm font-bold hover:bg-cocoa transition-colors disabled:opacity-50 min-h-[44px] flex items-center gap-2"
               >
                 <Plus className="w-4 h-4" />
                 Add This Pixel

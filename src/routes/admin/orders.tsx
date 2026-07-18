@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState, useMemo } from "react";
-import { createCourierConsignment } from "../../lib/courier.server";
-import { insforge } from "../../lib/insforge";
+import { retryCourierConsignment, updateOrderStatus } from "../../lib/order-status.server";
+import { getClientAccessToken, insforge } from "../../lib/insforge";
 import { toast } from "sonner";
 import {
   Loader2,
@@ -29,8 +29,10 @@ import {
   ShoppingBag,
 } from "lucide-react";
 import { Pagination } from "../../components/ui/pagination";
+import { getPrimaryImage } from "../../lib/imageUtils";
 import { EmptyState } from "../../components/ui/EmptyState";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+import type { Product } from "../../types";
 
 export const Route = createFileRoute("/admin/orders")({
   component: AdminOrders,
@@ -47,15 +49,13 @@ const STATUS_STYLES: Record<string, string> = {
 };
 
 type OrderItem = {
-  product: {
-    id: string;
-    name: string;
-    price: number;
-    image_url?: string;
-    images?: string[];
-  };
+  product: Pick<Product, "id" | "name" | "price" | "image_url" | "images">;
   quantity: number;
 };
+
+function getErrorText(err: unknown, fallback: string) {
+  return err instanceof Error ? err.message : fallback;
+}
 
 type AdminOrder = {
   id: string;
@@ -118,7 +118,7 @@ function AdminOrders() {
         setOrders(data as unknown as AdminOrder[]);
       }
     } catch (err) {
-      console.error("Failed to fetch orders:", err);
+      console.error("Failed to fetch orders");
     } finally {
       if (!isBackground) setLoading(false);
     }
@@ -128,197 +128,101 @@ function AdminOrders() {
     const originalOrders = [...orders];
     const originalViewingOrder = viewingOrder ? { ...viewingOrder } : null;
 
-    // Optimistic UI state update
-    setOrders((prev) =>
-      prev.map((o) => (o.id === id ? { ...o, status: newStatus } : o))
-    );
+    setOrders((prev) => prev.map((o) => (o.id === id ? { ...o, status: newStatus } : o)));
     if (viewingOrder && viewingOrder.id === id) {
       setViewingOrder((prev) => (prev ? { ...prev, status: newStatus } : null));
     }
 
     try {
-      let courierUpdate: any = {};
-      const order = originalOrders.find((o) => o.id === id);
+      const result = await updateOrderStatus({
+        data: { authToken: getClientAccessToken(), orderId: id, status: newStatus },
+      });
+      if (!result.success) throw new Error(result.error || "Failed to update order status.");
 
-      // If shipping, MUST create courier consignment first
-      if (newStatus === "shipped" && order && !order.tracking_id) {
-        let res: any;
-        try {
-          res = await createCourierConsignment({
-            data: {
-              invoice: order.id,
-              shippingAddress: order.shipping_address || "",
-              codAmount: order.payment_status === "paid" ? 0 : Number(order.total_amount || 0),
-            },
-          });
-        } catch (courierErr: any) {
-          // Server function itself threw — revert and abort
-          console.error("Courier server function threw:", courierErr);
-          setOrders(originalOrders);
-          setViewingOrder(originalViewingOrder);
-          toast.error("Courier Error: " + (courierErr?.message || "Failed to call courier API. Status NOT changed."));
-          return; // ABORT — do NOT update DB
-        }
-
-        if (res && res.success) {
-          courierUpdate = { tracking_id: res.tracking_code };
-          toast.success("Courier consignment created! Tracking: " + res.tracking_code);
-        } else {
-          // Courier returned failure — revert and abort
-          setOrders(originalOrders);
-          setViewingOrder(originalViewingOrder);
-          toast.error("Courier Error: " + (res?.error || "Failed to create consignment. Status NOT changed."));
-          return; // ABORT — do NOT update DB
-        }
-      }
-
-      // Only reaches here if courier succeeded or wasn't needed
-      const { error } = await insforge.database
-        .from("orders")
-        .update({ status: newStatus, ...courierUpdate })
-        .eq("id", id);
-      if (error) throw error;
       fetchOrders(true);
-
-      // Post-DB update modal sync
       if (viewingOrder && viewingOrder.id === id) {
-        setViewingOrder((prev) => (prev ? { ...prev, status: newStatus, ...courierUpdate } : null));
+        setViewingOrder((prev) =>
+          prev
+            ? { ...prev, status: result.order.status, tracking_id: result.order.tracking_id }
+            : null,
+        );
       }
-      toast.success(`Order status updated to ${newStatus}.`);
-    } catch (err: any) {
-      console.error("Failed to update status:", err);
+
+      if (newStatus === "shipped" && result.order.tracking_id) {
+        toast.success("Order shipped. Tracking: " + result.order.tracking_id);
+      } else {
+        toast.success(`Order status updated to ${newStatus}.`);
+      }
+    } catch (err: unknown) {
+      console.error("Failed to update order status");
       setOrders(originalOrders);
       setViewingOrder(originalViewingOrder);
-      toast.error(err?.message || "Failed to update order status. Please try again.");
+      toast.error(getErrorText(err, "Failed to update order status. Please try again."));
     }
   }
-
   // Retry courier for shipped orders that are missing tracking codes
   async function retryCourier(id: string) {
     const order = orders.find((o) => o.id === id);
     if (!order) return;
-    
+
     toast.info("Retrying courier consignment...");
     try {
-      const res = await createCourierConsignment({
-        data: {
-          invoice: order.id,
-          shippingAddress: order.shipping_address || "",
-          codAmount: order.payment_status === "paid" ? 0 : Number(order.total_amount || 0),
-        },
+      const res = await retryCourierConsignment({
+        data: { authToken: getClientAccessToken(), orderId: id },
       });
 
       if (res.success) {
-        // Update DB with tracking code
-        const { error } = await insforge.database
-          .from("orders")
-          .update({ tracking_id: res.tracking_code })
-          .eq("id", id);
-        if (error) throw error;
-
-        toast.success("Courier consignment created! Tracking: " + res.tracking_code);
+        toast.success("Courier consignment created! Tracking: " + res.order.tracking_id);
         fetchOrders(true);
         if (viewingOrder && viewingOrder.id === id) {
-          setViewingOrder((prev) => prev ? { ...prev, tracking_id: res.tracking_code } : null);
+          setViewingOrder((prev) =>
+            prev ? { ...prev, tracking_id: res.order.tracking_id } : null,
+          );
         }
       } else {
         toast.error("Courier Error: " + (res.error || "Failed to create consignment."));
       }
-    } catch (err: any) {
-      console.error("Retry courier failed:", err);
-      toast.error(err?.message || "Failed to retry courier. Please try again.");
+    } catch (err: unknown) {
+      console.error("Courier retry failed");
+      toast.error(getErrorText(err, "Failed to retry courier. Please try again."));
     }
   }
-
-
   async function updateBulkStatus(newStatus: string) {
     if (selectedOrderIds.length === 0) return;
     try {
-      if (newStatus === "shipped") {
-        let successCount = 0;
-        let failCount = 0;
-        const failedIds: string[] = [];
+      let successCount = 0;
+      let failCount = 0;
+      const failedIds: string[] = [];
 
-        for (const id of selectedOrderIds) {
-          const order = orders.find((o) => o.id === id);
-          if (!order) {
-            failCount++;
-            failedIds.push(id);
-            continue;
-          }
-
-          let courierUpdate: any = {};
-          let courierSuccess = true;
-          let failureReason = "";
-
-          if (!order.tracking_id) {
-            try {
-              const res = await createCourierConsignment({
-                data: {
-                  invoice: order.id,
-                  shippingAddress: order.shipping_address || "",
-                  codAmount: order.payment_status === "paid" ? 0 : Number(order.total_amount || 0),
-                },
-              });
-              if (res.success) {
-                courierUpdate = { tracking_id: res.tracking_code };
-              } else {
-                courierSuccess = false;
-                failureReason = res.error || "Failed to create consignment";
-              }
-            } catch (err: any) {
-              courierSuccess = false;
-              failureReason = err?.message || "Network error";
-            }
-          }
-
-          if (courierSuccess) {
-            try {
-              const { error } = await insforge.database
-                .from("orders")
-                .update({ status: newStatus, ...courierUpdate })
-                .eq("id", id);
-              if (error) throw error;
-              successCount++;
-            } catch (err) {
-              console.error(`Database update failed for order ${id}:`, err);
-              failCount++;
-              failedIds.push(id);
-            }
-          } else {
-            console.error(`Courier error for ${id}:`, failureReason);
-            failCount++;
-            failedIds.push(id);
-          }
+      for (const id of selectedOrderIds) {
+        try {
+          const res = await updateOrderStatus({
+            data: { authToken: getClientAccessToken(), orderId: id, status: newStatus },
+          });
+          if (!res.success) throw new Error(res.error || `Failed to update order ${id}.`);
+          successCount++;
+        } catch (err) {
+          console.error("Bulk order update failed");
+          failCount++;
+          failedIds.push(id);
         }
-
-        if (successCount > 0 && failCount > 0) {
-          toast.error(`Bulk update: ${successCount} updated successfully, ${failCount} failed.`);
-        } else if (successCount > 0) {
-          toast.success(`Successfully updated ${successCount} orders.`);
-        } else if (failCount > 0) {
-          toast.error(`Failed to update ${failCount} orders.`);
-        }
-
-        setSelectedOrderIds(failedIds);
-        fetchOrders(true);
-      } else {
-        const { error } = await insforge.database
-          .from("orders")
-          .update({ status: newStatus })
-          .in("id", selectedOrderIds);
-        if (error) throw error;
-
-        toast.success(`Successfully updated ${selectedOrderIds.length} orders to ${newStatus}.`);
-        setSelectedOrderIds([]); // clear selection
-        fetchOrders(true);
       }
-    } catch (err: any) {
-      console.error("Failed to update bulk status:", err);
-      toast.error(err?.message || "Failed to update bulk status. Please try again.");
+
+      if (successCount > 0 && failCount > 0) {
+        toast.error(`Bulk update: ${successCount} updated successfully, ${failCount} failed.`);
+      } else if (successCount > 0) {
+        toast.success(`Successfully updated ${successCount} orders to ${newStatus}.`);
+      } else if (failCount > 0) {
+        toast.error(`Failed to update ${failCount} orders.`);
+      }
+
+      setSelectedOrderIds(failedIds);
+      fetchOrders(true);
+    } catch (err: unknown) {
+      console.error("Failed to update bulk order status");
+      toast.error(getErrorText(err, "Failed to update bulk status. Please try again."));
     }
   }
-
   const getCustomerInfo = (address: string | null | undefined) => {
     if (!address)
       return { name: "Guest Customer", phone: "—", fullAddress: "No address provided", note: "" };
@@ -472,7 +376,7 @@ function AdminOrders() {
     return (
       <div className="flex h-[80vh] items-center justify-center">
         <div className="flex flex-col items-center gap-4">
-          <Loader2 className="h-10 w-10 animate-spin text-[#ff6b4a]" />
+          <Loader2 className="h-10 w-10 animate-spin text-gold" />
           <p className="text-sm font-medium text-mute animate-pulse">Loading orders...</p>
         </div>
       </div>
@@ -483,20 +387,19 @@ function AdminOrders() {
     <div className="max-w-[1400px] mx-auto p-4 sm:p-6 pb-20 relative">
       {/* Date Filters Row */}
       <div
-        className="flex items-center overflow-x-auto whitespace-nowrap flex-nowrap gap-3 mb-8 pb-2"
+        className="no-scrollbar flex items-center overflow-x-auto whitespace-nowrap flex-nowrap gap-3 mb-6 sm:mb-8 pb-2"
         style={{ scrollbarWidth: "none", msOverflowStyle: "none" }}
       >
-        <style>{`.hide-scrollbar::-webkit-scrollbar { display: none; }`}</style>
-        <div className="p-2 text-mute shrink-0">
+        <div className="grid h-11 w-11 place-items-center text-mute shrink-0">
           <Calendar className="w-5 h-5" />
         </div>
         {["Today", "This Week", "This Month", "This Year", "All Time"].map((filter) => (
           <button
             key={filter}
             onClick={() => setDateFilter(filter)}
-            className={`px-5 py-2 rounded-full text-sm font-semibold transition-colors shrink-0 ${
+            className={`min-h-11 px-5 rounded-full text-sm font-semibold transition-colors shrink-0 ${
               dateFilter === filter
-                ? "bg-[#ff6b4a] text-white shadow-md shadow-orange-500/20"
+                ? "bg-cocoa-deep text-cream shadow-md shadow-cocoa/20"
                 : "bg-white text-slate-500 hover:bg-slate-50 border border-border/50"
             }`}
           >
@@ -506,11 +409,11 @@ function AdminOrders() {
       </div>
 
       {/* Stat Cards Row */}
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4 mb-8">
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 sm:gap-4 mb-8">
         <div
           onClick={() => setFilterType("all")}
           className={`cursor-pointer transition-all bg-white rounded-[24px] p-4 sm:p-5 shadow-sm border-[2.5px] relative overflow-hidden flex flex-col justify-between h-[120px] ${
-            filterType === "all" ? "border-[#ff6b4a]" : "border-[#ffebd6]"
+            filterType === "all" ? "border-gold" : "border-gold/20"
           }`}
         >
           <div className="absolute top-0 right-0 w-32 h-32 bg-orange-50 rounded-full blur-3xl -mr-10 -mt-10 pointer-events-none"></div>
@@ -520,7 +423,7 @@ function AdminOrders() {
               <br />
               ORDERS
             </span>
-            <div className="w-10 h-10 rounded-full bg-[#fff0e6] text-[#ff6b4a] flex items-center justify-center">
+            <div className="w-10 h-10 rounded-full bg-gold/10 text-cocoa-deep flex items-center justify-center">
               <ShoppingCart className="w-5 h-5" />
             </div>
           </div>
@@ -651,7 +554,7 @@ function AdminOrders() {
         </div>
         <div className="flex items-center justify-center lg:justify-end shrink-0 w-full lg:w-max text-sm font-semibold text-slate-500 bg-white px-5 py-2.5 rounded-full border border-border/50 shadow-sm transition-all hover:shadow-md">
           Healthy Revenue:{" "}
-          <span className="text-[#ff6b4a] ml-1 text-base font-sans font-bold">
+          <span className="text-cocoa-deep ml-1 text-base font-sans font-bold">
             ৳{activeRevenue.toLocaleString()}
           </span>
         </div>
@@ -668,7 +571,7 @@ function AdminOrders() {
               placeholder="Search by ID, name, or phone number..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="w-full pl-11 pr-4 py-3 bg-slate-50/50 border border-slate-200 rounded-full text-sm font-medium focus:outline-none focus:border-[#ff6b4a] focus:bg-white focus:ring-4 focus:ring-orange-500/10 transition-all"
+              className="min-h-12 w-full pl-11 pr-4 bg-slate-50/50 border border-slate-200 rounded-full text-sm font-medium focus:outline-none focus:border-gold focus:bg-white focus:ring-4 focus:ring-gold/10 transition-all"
             />
           </div>
         </div>
@@ -689,7 +592,7 @@ function AdminOrders() {
                   <div className="flex items-center gap-3">
                     <input
                       type="checkbox"
-                      className="w-4 h-4 rounded border-slate-300 text-[#ff6b4a] focus:ring-[#ff6b4a]"
+                      className="h-5 w-5 rounded border-slate-300 text-gold focus:ring-gold"
                       checked={isSelected}
                       onChange={() => toggleSelectRow(o.id)}
                     />
@@ -710,7 +613,10 @@ function AdminOrders() {
                   {/* Dropdown Menu for Mobile */}
                   <DropdownMenu.Root>
                     <DropdownMenu.Trigger asChild>
-                      <button className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors outline-none shrink-0">
+                      <button
+                        className="grid h-11 w-11 place-items-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors outline-none shrink-0"
+                        aria-label="Open order actions"
+                      >
                         <MoreHorizontal className="w-5 h-5" />
                       </button>
                     </DropdownMenu.Trigger>
@@ -796,7 +702,7 @@ function AdminOrders() {
                     <risk.icon className="w-3.5 h-3.5" />
                     {risk.label}
                   </div>
-                  <div className="text-lg font-bold text-[#ff6b4a] font-sans">
+                  <div className="text-lg font-bold text-cocoa-deep font-sans">
                     ৳{Number(o.total_amount).toFixed(0)}
                   </div>
                 </div>
@@ -813,7 +719,7 @@ function AdminOrders() {
                 <th className="pl-6 pr-3 py-5 w-10">
                   <input
                     type="checkbox"
-                    className="w-4 h-4 rounded border-slate-300 text-[#ff6b4a] focus:ring-[#ff6b4a]"
+                    className="h-5 w-5 rounded border-slate-300 text-gold focus:ring-gold"
                     checked={
                       selectedOrderIds.length > 0 &&
                       selectedOrderIds.length === paginatedOrders.length
@@ -845,7 +751,7 @@ function AdminOrders() {
                     <td className="pl-6 pr-3 py-4">
                       <input
                         type="checkbox"
-                        className="w-4 h-4 rounded border-slate-300 text-[#ff6b4a] focus:ring-[#ff6b4a]"
+                        className="h-5 w-5 rounded border-slate-300 text-gold focus:ring-gold"
                         checked={isSelected}
                         onChange={() => toggleSelectRow(o.id)}
                       />
@@ -887,7 +793,7 @@ function AdminOrders() {
                       </div>
                     </td>
                     <td className="px-4 py-4">
-                      <span className="font-bold text-[#ff6b4a] font-sans text-base">
+                      <span className="font-bold text-cocoa-deep font-sans text-base">
                         ৳{Number(o.total_amount).toFixed(0)}
                       </span>
                     </td>
@@ -911,7 +817,10 @@ function AdminOrders() {
                     <td className="px-4 py-4 text-right">
                       <DropdownMenu.Root>
                         <DropdownMenu.Trigger asChild>
-                          <button className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors outline-none">
+                          <button
+                            className="grid h-11 w-11 place-items-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors outline-none"
+                            aria-label="Open order actions"
+                          >
                             <MoreHorizontal className="w-5 h-5" />
                           </button>
                         </DropdownMenu.Trigger>
@@ -990,27 +899,27 @@ function AdminOrders() {
 
       {/* Floating Bulk Action Bar */}
       {selectedOrderIds.length > 0 && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[40] bg-white shadow-[0_8px_30px_rgb(0,0,0,0.12)] rounded-2xl border border-slate-200 p-2.5 flex items-center gap-2 sm:gap-4 animate-in slide-in-from-bottom-10 fade-in duration-300 w-[95%] sm:w-auto max-w-2xl overflow-x-auto hide-scrollbar">
-          <div className="bg-[#ff6b4a] text-white px-3 sm:px-4 py-2 rounded-xl font-bold text-sm shrink-0 shadow-sm shadow-orange-500/20">
+        <div className="no-scrollbar fixed bottom-4 sm:bottom-6 left-1/2 -translate-x-1/2 z-[40] bg-white shadow-[0_8px_30px_rgb(0,0,0,0.12)] rounded-2xl border border-slate-200 p-2.5 flex items-center gap-2 sm:gap-4 animate-in slide-in-from-bottom-10 fade-in duration-300 w-[calc(100vw-1.5rem)] sm:w-auto max-w-2xl overflow-x-auto">
+          <div className="bg-cocoa-deep text-cream px-3 sm:px-4 py-2 rounded-xl font-bold text-sm shrink-0 shadow-sm shadow-cocoa/20">
             {selectedOrderIds.length} Selected
           </div>
           <div className="w-px h-8 bg-slate-200 hidden sm:block"></div>
           <div className="flex items-center gap-1 sm:gap-2 pr-2">
             <button
               onClick={() => updateBulkStatus("processing")}
-              className="text-sm font-semibold text-slate-600 hover:text-slate-900 bg-slate-50 hover:bg-slate-100 px-3 py-2 rounded-lg transition-colors shrink-0"
+              className="min-h-11 text-sm font-semibold text-slate-600 hover:text-slate-900 bg-slate-50 hover:bg-slate-100 px-3 rounded-lg transition-colors shrink-0"
             >
               Mark Processing
             </button>
             <button
               onClick={() => updateBulkStatus("shipped")}
-              className="text-sm font-semibold text-slate-600 hover:text-slate-900 bg-slate-50 hover:bg-slate-100 px-3 py-2 rounded-lg transition-colors shrink-0"
+              className="min-h-11 text-sm font-semibold text-slate-600 hover:text-slate-900 bg-slate-50 hover:bg-slate-100 px-3 rounded-lg transition-colors shrink-0"
             >
               Mark Shipped
             </button>
             <button
               onClick={() => updateBulkStatus("cancelled")}
-              className="text-sm font-semibold text-red-600 hover:text-red-700 bg-red-50 hover:bg-red-100 px-3 py-2 rounded-lg transition-colors shrink-0 ml-1"
+              className="min-h-11 text-sm font-semibold text-red-600 hover:text-red-700 bg-red-50 hover:bg-red-100 px-3 rounded-lg transition-colors shrink-0 ml-1"
             >
               Reject Orders
             </button>
@@ -1020,9 +929,9 @@ function AdminOrders() {
 
       {/* Order Details Modal */}
       {viewingOrder && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm animate-in fade-in duration-200">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-0 sm:p-4 bg-slate-900/40 backdrop-blur-sm animate-in fade-in duration-200">
           <div className="absolute inset-0" onClick={() => setViewingOrder(null)}></div>
-          <div className="relative w-full max-w-3xl bg-white rounded-3xl shadow-2xl flex flex-col max-h-[90vh] overflow-hidden animate-in slide-in-from-bottom-8 duration-300">
+          <div className="relative w-full h-full sm:h-auto sm:max-w-3xl bg-white rounded-none sm:rounded-3xl shadow-2xl flex flex-col max-h-full sm:max-h-[90vh] overflow-hidden animate-in slide-in-from-bottom-8 duration-300">
             {/* Modal Header */}
             <div className="flex items-center justify-between p-5 sm:p-6 border-b border-slate-100 bg-slate-50/50">
               <div>
@@ -1034,13 +943,14 @@ function AdminOrders() {
                     {viewingOrder.status || "pending"}
                   </span>
                 </h2>
-                <p className="text-sm text-slate-500 mt-1 font-medium">
+                <p className="text-xs sm:text-sm text-slate-500 mt-1 font-medium">
                   Placed on {new Date(viewingOrder.created_at).toLocaleString()}
                 </p>
               </div>
               <button
                 onClick={() => setViewingOrder(null)}
-                className="p-2 bg-white text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-full border border-slate-200 transition-colors"
+                className="grid h-11 w-11 place-items-center bg-white text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-full border border-slate-200 transition-colors"
+                aria-label="Close order details"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -1052,7 +962,7 @@ function AdminOrders() {
                 {/* Customer Details */}
                 <div className="bg-slate-50 rounded-2xl p-5 border border-slate-100">
                   <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider mb-4 flex items-center gap-2">
-                    <User className="w-4 h-4 text-[#ff6b4a]" /> Customer Info
+                    <User className="w-4 h-4 text-gold" /> Customer Info
                   </h3>
 
                   {(() => {
@@ -1093,7 +1003,7 @@ function AdminOrders() {
                 {/* Payment Summary */}
                 <div className="bg-slate-50 rounded-2xl p-5 border border-slate-100 flex flex-col">
                   <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider mb-4 flex items-center gap-2">
-                    <CreditCard className="w-4 h-4 text-[#ff6b4a]" /> Payment Info
+                    <CreditCard className="w-4 h-4 text-gold" /> Payment Info
                   </h3>
                   <div className="space-y-4 text-sm flex-1">
                     <div className="flex justify-between items-center pb-3 border-b border-slate-200 border-dashed">
@@ -1128,7 +1038,7 @@ function AdminOrders() {
                     <div className="flex justify-between items-center mb-1">
                       <span className="text-slate-500 font-medium text-sm">Grand Total</span>
                     </div>
-                    <div className="text-2xl font-bold text-[#ff6b4a]">
+                    <div className="text-2xl font-bold text-cocoa-deep">
                       ৳{Number(viewingOrder.total_amount).toFixed(2)}
                     </div>
                   </div>
@@ -1138,7 +1048,7 @@ function AdminOrders() {
               {/* Order Items */}
               <div>
                 <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider mb-4 flex items-center gap-2">
-                  <ShoppingBag className="w-4 h-4 text-[#ff6b4a]" /> Order Items
+                  <ShoppingBag className="w-4 h-4 text-gold" /> Order Items
                 </h3>
                 <div className="border border-slate-200 rounded-2xl overflow-hidden bg-white">
                   {viewingOrder.items && viewingOrder.items.length > 0 ? (
@@ -1146,9 +1056,9 @@ function AdminOrders() {
                       {viewingOrder.items.map((item, idx) => (
                         <div key={idx} className="p-4 flex gap-4 items-center">
                           <div className="w-16 h-16 bg-slate-50 rounded-xl border border-slate-200 shrink-0 overflow-hidden">
-                            {item.product?.image_url || item.product?.images?.[0] ? (
+                            {getPrimaryImage(item.product) ? (
                               <img
-                                src={item.product.image_url || item.product.images?.[0]}
+                                src={getPrimaryImage(item.product)}
                                 alt={item.product?.name || "Product"}
                                 className="w-full h-full object-cover"
                               />
@@ -1188,7 +1098,7 @@ function AdminOrders() {
                   QUICK UPDATE:
                 </span>
                 <select
-                  className="bg-white border border-slate-200 text-slate-700 text-sm rounded-lg focus:ring-[#ff6b4a] focus:border-[#ff6b4a] block w-full p-2 outline-none font-semibold shadow-sm"
+                  className="min-h-11 bg-white border border-slate-200 text-slate-700 text-sm rounded-lg focus:ring-gold focus:border-gold block w-full px-3 outline-none font-semibold shadow-sm"
                   value={viewingOrder.status || "pending"}
                   onChange={(e) => updateStatus(viewingOrder.id, e.target.value)}
                 >
@@ -1202,7 +1112,7 @@ function AdminOrders() {
 
               <button
                 onClick={() => setViewingOrder(null)}
-                className="px-6 py-2.5 bg-slate-800 hover:bg-slate-900 text-white rounded-xl font-bold shadow-md transition-colors"
+                className="min-h-11 w-full sm:w-auto px-6 bg-slate-800 hover:bg-slate-900 text-white rounded-xl font-bold shadow-md transition-colors"
               >
                 Close Details
               </button>

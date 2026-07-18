@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components -- Form components and their context hook are one public compound-component API. */
 import * as React from "react";
 import * as LabelPrimitive from "@radix-ui/react-label";
 import { Slot } from "@radix-ui/react-slot";
