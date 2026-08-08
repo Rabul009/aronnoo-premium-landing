@@ -42,7 +42,13 @@ type StoreSettingsUpdate = {
 const adminSettingsReadSchema = z.object({ authToken: optionalAuthTokenSchema }).strict();
 const storeSettingsUpdateSchema = z
   .object({
-    id: z.string().uuid().optional(),
+    id: z
+      .string()
+      .uuid()
+      .or(z.literal(""))
+      .optional()
+      .nullable()
+      .transform((v) => (v ? v : undefined)),
     store_name: z.string().max(120).optional(),
     contact_email: z.string().max(254).optional(),
     contact_phone: z.string().max(40).optional(),
@@ -85,6 +91,7 @@ const emptyPublicSettings = {
   shipping_info_url: "",
   meta_pixel_enabled: false,
   meta_pixel_id: "",
+  meta_pixel_custom_code: "",
   meta_capi_enabled: false,
   meta_advanced_matching: true,
   tracking_enabled: false,
@@ -93,6 +100,9 @@ const emptyPublicSettings = {
     src: string;
     placement: "head" | "body-start" | "body-end";
   }>,
+  tracking_header_code: null as string | null,
+  tracking_body_code: null as string | null,
+  tracking_footer_code: null as string | null,
   site_origin: "",
 };
 
@@ -158,6 +168,7 @@ type AdminStoreSettingsRow = {
   shipping_info_url: string;
   meta_pixel_enabled: boolean;
   meta_pixel_id: string | null;
+  meta_pixel_custom_code: string | null;
   meta_capi_enabled: boolean;
   meta_test_event_code: string | null;
   meta_advanced_matching: boolean;
@@ -188,7 +199,7 @@ export const getAdminStoreSettings = createServerFn({ method: "POST" })
               facebook_url, instagram_url, youtube_url, currency, maintenance_mode, theme,
               return_policy_enabled, return_window_days, privacy_policy_url, terms_url,
               shipping_info_url,
-              meta_pixel_enabled, meta_pixel_id, meta_capi_enabled, meta_test_event_code,
+              meta_pixel_enabled, meta_pixel_id, meta_pixel_custom_code, meta_capi_enabled, meta_test_event_code,
               meta_advanced_matching, meta_debug_logging, tracking_header_code,
               tracking_footer_code, tracking_body_code, tracking_enabled, tracking_resources,
               (meta_capi_token IS NOT NULL) AS has_meta_capi_token
@@ -237,10 +248,14 @@ export async function readPublicStoreSettings(): Promise<PublicStoreSettings> {
         shipping_info_url,
         meta_pixel_enabled,
         meta_pixel_id,
+        meta_pixel_custom_code,
         meta_capi_enabled,
         meta_advanced_matching,
         tracking_enabled,
-        tracking_resources
+        tracking_resources,
+        tracking_header_code,
+        tracking_body_code,
+        tracking_footer_code
       FROM public.public_store_settings
       LIMIT 1
     `);
@@ -267,12 +282,16 @@ export async function readPublicStoreSettings(): Promise<PublicStoreSettings> {
         shipping_info_url: settings.shipping_info_url || "",
         meta_pixel_enabled: Boolean(settings.meta_pixel_enabled),
         meta_pixel_id: settings.meta_pixel_id || "",
+        meta_pixel_custom_code: settings.meta_pixel_custom_code || "",
         meta_capi_enabled: Boolean(settings.meta_capi_enabled),
         meta_advanced_matching: Boolean(settings.meta_advanced_matching),
         tracking_enabled: Boolean(settings.tracking_enabled),
         tracking_resources: Array.isArray(settings.tracking_resources)
           ? settings.tracking_resources
           : [],
+        tracking_header_code: settings.tracking_header_code || null,
+        tracking_body_code: settings.tracking_body_code || null,
+        tracking_footer_code: settings.tracking_footer_code || null,
         site_origin: siteOrigin,
       };
     },
@@ -302,21 +321,9 @@ export const saveStoreSettings = createServerFn({ method: "POST" })
       await authorizeAdminRequest("admin-settings-save", data.authToken, 20, 60_000);
 
       const settings = data.settings;
-      const trackingResources = normalizeTrackingResources([
-        { code: settings.tracking_header_code, placement: "head" },
-        { code: settings.tracking_body_code, placement: "body-start" },
-        { code: settings.tracking_footer_code, placement: "body-end" },
-      ]);
-      const hasTrackingInput = [
-        settings.tracking_header_code,
-        settings.tracking_body_code,
-        settings.tracking_footer_code,
-      ].some((snippet) => Boolean(snippet?.trim()));
-      if (hasTrackingInput && trackingResources.length === 0) {
-        throw publicError(
-          "Tracking resources must be approved HTTPS script, image, or iframe URLs.",
-        );
-      }
+      const trackingHeaderCode = settings.tracking_header_code ? String(settings.tracking_header_code).trim().slice(0, 20000) : null;
+      const trackingBodyCode = settings.tracking_body_code ? String(settings.tracking_body_code).trim().slice(0, 20000) : null;
+      const trackingFooterCode = settings.tracking_footer_code ? String(settings.tracking_footer_code).trim().slice(0, 20000) : null;
 
       const storeName = validateBoundedString(settings.store_name, "Store name", 1, 120);
       const contactEmail = settings.contact_email ? validateEmail(settings.contact_email) : "";
@@ -375,14 +382,13 @@ export const saveStoreSettings = createServerFn({ method: "POST" })
               privacy_policy_url = $13,
               terms_url = $14,
               shipping_info_url = $15,
-              tracking_header_code = NULL,
-              tracking_footer_code = NULL,
-              tracking_body_code = NULL,
-              tracking_resources = $16::jsonb,
-              tracking_enabled = $17,
+              tracking_header_code = $16,
+              tracking_footer_code = $17,
+              tracking_body_code = $18,
+              tracking_enabled = $19,
               updated_at = CURRENT_TIMESTAMP
-            WHERE id = $18
-            RETURNING id, tracking_resources
+            WHERE id = $20
+            RETURNING id, tracking_header_code, tracking_footer_code
           `,
           [
             storeName,
@@ -400,7 +406,9 @@ export const saveStoreSettings = createServerFn({ method: "POST" })
             privacyPolicyUrl || null,
             termsUrl || null,
             shippingInfoUrl || null,
-            JSON.stringify(trackingResources),
+            trackingHeaderCode,
+            trackingFooterCode,
+            trackingBodyCode,
             Boolean(settings.tracking_enabled),
             settings.id,
           ],
@@ -427,11 +435,13 @@ export const saveStoreSettings = createServerFn({ method: "POST" })
             privacy_policy_url,
             terms_url,
             shipping_info_url,
-            tracking_resources,
+            tracking_header_code,
+            tracking_footer_code,
+            tracking_body_code,
             tracking_enabled
           )
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb, $17)
-          RETURNING id, tracking_resources
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+          RETURNING id, tracking_header_code, tracking_footer_code
         `,
         [
           storeName,
@@ -449,7 +459,9 @@ export const saveStoreSettings = createServerFn({ method: "POST" })
           privacyPolicyUrl || null,
           termsUrl || null,
           shippingInfoUrl || null,
-          JSON.stringify(trackingResources),
+          trackingHeaderCode,
+          trackingFooterCode,
+          trackingBodyCode,
           Boolean(settings.tracking_enabled),
         ],
       );

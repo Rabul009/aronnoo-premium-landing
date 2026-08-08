@@ -16,16 +16,31 @@ import {
   Play,
   Plus,
   Trash2,
-  ClipboardPaste,
   X,
   Info,
   Zap,
+  Radio,
+  RefreshCw,
+  Terminal,
+  Check,
 } from "lucide-react";
 import { saveMetaSettings, sendCapiEvent } from "../../lib/capi.server";
 import { saveStoreSettings } from "../../lib/settings.server";
 import { adminSettingsQueryOptions } from "../../lib/adminQueryOptions";
 import { getErrorMessage } from "../../lib/utils";
 import { toast } from "sonner";
+import {
+  extractPixelIdsFromInput,
+  getMetaDiagnosticLogs,
+  trackMetaPageView,
+  trackMetaViewContent,
+  trackMetaAddToCart,
+  trackMetaInitiateCheckout,
+  trackMetaPurchase,
+  trackMetaLead,
+  trackMetaSearch,
+  type DiagnosticEventLog,
+} from "../../lib/metaTracking";
 
 export const Route = createFileRoute("/admin/settings")({
   head: () => ({ meta: [{ title: "Settings | Store Admin" }] }),
@@ -94,7 +109,6 @@ const defaultSettings: StoreSettings = {
   tracking_enabled: false,
 };
 
-// ── Helper: Parse comma-separated pixel IDs into array ──
 function parsePixelIds(raw: string | null | undefined): string[] {
   if (!raw) return [];
   return raw
@@ -103,14 +117,6 @@ function parsePixelIds(raw: string | null | undefined): string[] {
     .filter(Boolean);
 }
 
-// ── Helper: Extract pixel ID from a full Meta Pixel code snippet ──
-function extractPixelIdFromSnippet(snippet: string): string | null {
-  // Match fbq('init', '1234567890') or fbq('init', "1234567890")
-  const match = snippet.match(/fbq\s*\(\s*['"]init['"]\s*,\s*['"](\d+)['"]\s*\)/);
-  return match ? match[1] : null;
-}
-
-// ── Reusable Toggle Component ──
 function Toggle({
   checked,
   onChange,
@@ -150,10 +156,32 @@ function AdminSettings() {
   const [capiTokenInput, setCapiTokenInput] = useState("");
   const [isTokenModified, setIsTokenModified] = useState(false);
 
-  // Multi-pixel state
+  // Multi-pixel & Validation state
   const [pixelIds, setPixelIds] = useState<string[]>([]);
-  const [showPasteModal, setShowPasteModal] = useState(false);
-  const [pasteSnippet, setPasteSnippet] = useState("");
+  const [pixelInput, setPixelInput] = useState("");
+  const [pixelIdError, setPixelIdError] = useState("");
+  const [customCodeInput, setCustomCodeInput] = useState("");
+  const [testModeActive, setTestModeActive] = useState(false);
+
+  // Live Event Diagnostic Logs State
+  const [diagnosticLogs, setDiagnosticLogs] = useState<DiagnosticEventLog[]>([]);
+
+  const isLocalhost =
+    typeof window !== "undefined" &&
+    (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+
+  const refreshLogs = useCallback(() => {
+    setDiagnosticLogs(getMetaDiagnosticLogs());
+  }, []);
+
+  useEffect(() => {
+    refreshLogs();
+    const handleEvent = () => refreshLogs();
+    if (typeof window !== "undefined") {
+      window.addEventListener("meta_diagnostic_event", handleEvent);
+      return () => window.removeEventListener("meta_diagnostic_event", handleEvent);
+    }
+  }, [refreshLogs]);
 
   useEffect(() => {
     if (settings === null && data) {
@@ -162,12 +190,21 @@ function AdminSettings() {
           ...data.settings,
           meta_capi_token: data.settings.meta_capi_token ? TOKEN_MASK : "",
         };
-        // eslint-disable-next-line react-hooks/set-state-in-effect
         setSettings(adjustedData);
-        setPixelIds(parsePixelIds(adjustedData.meta_pixel_id));
+        const parsed = parsePixelIds(adjustedData.meta_pixel_id);
+        setPixelIds(parsed);
+        setPixelInput(adjustedData.meta_pixel_id || "");
+        setCustomCodeInput((adjustedData as any).meta_pixel_custom_code || "");
         const tokenInput = data.settings.meta_capi_token ? TOKEN_MASK : "";
         setCapiTokenInput(tokenInput);
         setIsTokenModified(false);
+
+        // Validate initial pixel input
+        if (adjustedData.meta_pixel_id && /[^0-9,\s]/.test(adjustedData.meta_pixel_id)) {
+          setPixelIdError(
+            "Invalid Meta Pixel ID. A Pixel ID should contain numbers only (e.g. 123456789012345). Do not enter domains such as connect.facebook.net.",
+          );
+        }
       } else if (data.success) {
         setSettings(defaultSettings);
         setCapiTokenInput("");
@@ -184,20 +221,21 @@ function AdminSettings() {
       const res = (await sendCapiEvent({
         data: {
           eventName: "PageView",
-          eventId: "test_" + Math.random().toString(36).substring(7),
+          eventId: `test_${Math.random().toString(36).substring(2, 9)}`,
           eventSourceUrl: window.location.href,
           customData: { currency: settings?.currency || "BDT", value: 0 },
+          isTest: true,
         },
       })) as { success?: boolean; reason?: string; error?: string };
       if (res && res.success) {
         toast.success("Test Connection Successful!", {
-          description: "A PageView event was sent to Meta successfully.",
+          description: "A CAPI PageView event was processed by Meta Graph API successfully.",
         });
       } else {
         toast.error("Test Connection Failed", {
           description: res.reason
             ? `${res.reason}${res.error ? ` — ${res.error}` : ""}`
-            : res.error || "Unknown error",
+            : res.error || "Unknown CAPI configuration error",
         });
       }
     } catch (err: unknown) {
@@ -212,6 +250,25 @@ function AdminSettings() {
     setSettings((prev) => (prev ? { ...prev, [field]: value } : null));
     setHasChanges(true);
   }, []);
+
+  const handlePixelInputChange = (val: string) => {
+    setPixelInput(val);
+    setHasChanges(true);
+    const extracted = extractPixelIdsFromInput(val);
+    if (val.trim() && extracted.length === 0) {
+      setPixelIdError(
+        "No 8-32 digit Meta Pixel ID (e.g. 1858870678421134) was found in your text. Please paste a snippet containing your Pixel ID.",
+      );
+      setPixelIds([]);
+      handleChange("meta_pixel_id", val);
+      handleChange("meta_pixel_enabled", false);
+    } else {
+      setPixelIdError("");
+      setPixelIds(extracted);
+      handleChange("meta_pixel_id", extracted.join(", "));
+      handleChange("meta_pixel_enabled", extracted.length > 0);
+    }
+  };
 
   const handleCapiTokenChange = (val: string) => {
     let newValue = val;
@@ -232,66 +289,10 @@ function AdminSettings() {
     handleChange("meta_capi_token", newValue);
   };
 
-  // ── Multi-Pixel Helpers ──
-  const updatePixelIdsInSettings = useCallback(
-    (ids: string[]) => {
-      setPixelIds(ids);
-      handleChange("meta_pixel_id", ids.join(", "));
-    },
-    [handleChange],
-  );
-
-  const addPixelId = useCallback(
-    (id?: string) => {
-      const newIds = [...pixelIds, id || ""];
-      updatePixelIdsInSettings(newIds);
-    },
-    [pixelIds, updatePixelIdsInSettings],
-  );
-
-  const removePixelId = useCallback(
-    (index: number) => {
-      const newIds = pixelIds.filter((_, i) => i !== index);
-      updatePixelIdsInSettings(newIds);
-    },
-    [pixelIds, updatePixelIdsInSettings],
-  );
-
-  const updatePixelId = useCallback(
-    (index: number, value: string) => {
-      const newIds = [...pixelIds];
-      newIds[index] = value;
-      updatePixelIdsInSettings(newIds);
-    },
-    [pixelIds, updatePixelIdsInSettings],
-  );
-
-  const handlePasteExtract = useCallback(() => {
-    const extracted = extractPixelIdFromSnippet(pasteSnippet);
-    if (extracted) {
-      if (pixelIds.includes(extracted)) {
-        toast.info("Pixel Already Added", {
-          description: `Pixel ID ${extracted} is already in your list.`,
-        });
-      } else {
-        addPixelId(extracted);
-        toast.success("Pixel ID Extracted!", {
-          description: `Added Pixel ID: ${extracted}`,
-        });
-      }
-      setPasteSnippet("");
-      setShowPasteModal(false);
-    } else {
-      toast.error("Could not extract Pixel ID", {
-        description:
-          "Make sure you pasted the full Meta Pixel Code snippet containing fbq('init', '...').",
-      });
-    }
-  }, [pasteSnippet, pixelIds, addPixelId]);
-
   const mutation = useMutation({
     mutationFn: async () => {
       if (!settings) throw new Error("No settings to save");
+      // Save Store Settings via Server Function
       const storeResult = await saveStoreSettings({
         data: {
           settings: {
@@ -323,13 +324,22 @@ function AdminSettings() {
         throw new Error(storeResult.error || "Settings could not be saved.");
       }
 
+      // Automatically extract pixel IDs from raw pixelInput if present
+      const currentPixelInput = pixelInput.trim();
+      const extractedFromInput = extractPixelIdsFromInput(currentPixelInput);
+      const effectivePixelId = extractedFromInput.length > 0
+        ? extractedFromInput.join(", ")
+        : settings.meta_pixel_id || "";
+      const effectivePixelEnabled = extractedFromInput.length > 0 || settings.meta_pixel_enabled;
+
       // Save Meta Settings via Server Function
       const metaResult = await saveMetaSettings({
         data: {
-          pixelEnabled: settings.meta_pixel_enabled || false,
-          pixelId: settings.meta_pixel_id || "",
+          pixelEnabled: effectivePixelEnabled,
+          pixelId: effectivePixelId || currentPixelInput,
+          customCode: (settings as any).meta_pixel_custom_code || "",
           capiEnabled: settings.meta_capi_enabled || false,
-          capiToken: settings.meta_capi_token || "",
+          capiToken: isTokenModified ? capiTokenInput : settings.meta_capi_token || "",
           testEventCode: settings.meta_test_event_code || "",
           advancedMatching: settings.meta_advanced_matching ?? true,
           debugLogging: settings.meta_debug_logging || false,
@@ -366,7 +376,7 @@ function AdminSettings() {
 
       setHasChanges(false);
       toast.success("Settings saved successfully!", {
-        description: "All changes have been applied.",
+        description: "Meta tracking configuration has been persisted.",
       });
     },
     onError: (err) => {
@@ -383,6 +393,62 @@ function AdminSettings() {
     mutation.mutate();
   }
 
+  // Interactive Test Actions
+  async function triggerTestEvent(type: string) {
+    switch (type) {
+      case "PageView":
+        await trackMetaPageView(window.location.href);
+        toast.success("Dispatched Test PageView event");
+        break;
+      case "ViewContent":
+        await trackMetaViewContent({
+          productId: "test-prod-101",
+          productName: "Sample Organic Food Item",
+          price: 250,
+          category: "Organic Food",
+        });
+        toast.success("Dispatched Test ViewContent event");
+        break;
+      case "AddToCart":
+        await trackMetaAddToCart({
+          productId: "test-prod-101",
+          productName: "Sample Organic Food Item",
+          price: 250,
+          quantity: 2,
+        });
+        toast.success("Dispatched Test AddToCart event");
+        break;
+      case "InitiateCheckout":
+        await trackMetaInitiateCheckout({
+          items: [{ id: "test-prod-101", quantity: 2, price: 250 }],
+          totalValue: 500,
+        });
+        toast.success("Dispatched Test InitiateCheckout event");
+        break;
+      case "Purchase":
+        await trackMetaPurchase({
+          orderId: `TEST_${Math.floor(Date.now() / 1000)}`,
+          totalAmount: 500,
+          items: [{ id: "test-prod-101", quantity: 2, price: 250 }],
+          userData: { em: "customer@example.com", fn: "Test", ln: "User" },
+        });
+        toast.success("Dispatched Test Purchase event (Idempotent test order)");
+        break;
+      case "Lead":
+        await trackMetaLead({
+          email: "lead@example.com",
+          firstName: "John",
+          lastName: "Doe",
+        });
+        toast.success("Dispatched Test Lead event");
+        break;
+      case "Search":
+        await trackMetaSearch("organic honey");
+        toast.success("Dispatched Test Search event");
+        break;
+    }
+  }
+
   if (isLoading || !settings) {
     return (
       <div className="max-w-4xl mx-auto pb-12 relative animate-pulse">
@@ -390,51 +456,462 @@ function AdminSettings() {
           <div className="h-8 w-48 bg-slate-200 rounded-lg"></div>
           <div className="h-4 w-72 bg-slate-100 rounded-lg"></div>
         </div>
-
-        <div className="space-y-8">
-          {[1, 2, 3, 4].map((i) => (
-            <div
-              key={i}
-              className="bg-white rounded-3xl shadow-sm border border-border/50 overflow-hidden"
-            >
-              <div className="p-6 border-b border-border/50 bg-slate-50/50 flex items-center gap-3">
-                <div className="h-10 w-10 rounded-xl bg-slate-200 shrink-0"></div>
-                <div className="space-y-2 w-full">
-                  <div className="h-5 w-40 bg-slate-200 rounded"></div>
-                  <div className="h-4 w-64 bg-slate-100 rounded"></div>
-                </div>
-              </div>
-              <div className="p-6 sm:p-8 space-y-6">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                  <div className="space-y-2">
-                    <div className="h-3 w-24 bg-slate-200 rounded"></div>
-                    <div className="h-11 w-full bg-slate-100 rounded-xl"></div>
-                  </div>
-                  <div className="space-y-2">
-                    <div className="h-3 w-32 bg-slate-200 rounded"></div>
-                    <div className="h-11 w-full bg-slate-100 rounded-xl"></div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
       </div>
     );
   }
 
-  const configuredPixelCount = pixelIds.filter(Boolean).length;
+  const validPixelCount = pixelIds.filter((id) => /^\d{8,32}$/.test(id)).length;
+  const isPixelConfigured = settings.meta_pixel_enabled && validPixelCount > 0 && !pixelIdError;
+  const isCapiConfigured =
+    settings.meta_capi_enabled && (capiTokenInput.length > 0 || settings.meta_capi_token);
 
   return (
-    <div className="max-w-4xl mx-auto pb-12 relative">
+    <div className="max-w-4xl mx-auto pb-12 relative font-sans">
       {/* Header */}
-      <div className="mb-8">
-        <h1 className="text-3xl font-display font-semibold text-ink">Store Settings</h1>
-        <p className="text-mute mt-1">Manage global preferences and core information.</p>
+      <div className="mb-8 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-display font-semibold text-ink">Store & Marketing Settings</h1>
+          <p className="text-mute mt-1">Configure Meta Pixel, Conversions API (CAPI), and core store parameters.</p>
+        </div>
       </div>
 
       <div className="space-y-8">
-        {/* General Info Card */}
+        {/* ════════════════════════════════════════════════════════════════════
+            MARKETING & CONVERSION TRACKING SECTION (REDESIGNED)
+            ════════════════════════════════════════════════════════════════════ */}
+        <section className="bg-white rounded-3xl shadow-sm border border-border/50 overflow-hidden">
+          {/* Main Title Banner */}
+          <div className="p-6 border-b border-border/50 bg-gradient-to-r from-slate-900 to-cocoa-deep text-white flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="h-11 w-11 rounded-2xl bg-white/10 text-gold flex items-center justify-center border border-white/10 shrink-0">
+                <Activity className="h-6 w-6" />
+              </div>
+              <div>
+                <h2 className="text-xl font-display font-semibold tracking-tight text-cream">
+                  Marketing & Conversion Tracking
+                </h2>
+                <p className="text-xs text-cream/70 mt-0.5">
+                  Unified Meta Pixel + Conversions API Architecture with Event Deduplication
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setTestModeActive(!testModeActive)}
+                className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
+                  testModeActive
+                    ? "bg-gold text-cocoa-deep shadow-md"
+                    : "bg-white/10 text-cream hover:bg-white/20"
+                }`}
+              >
+                <Radio className="w-3.5 h-3.5" />
+                {testModeActive ? "Test Mode Active" : "Enable Test Mode"}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleTestConnection}
+                disabled={testingConnection || (!settings.meta_capi_enabled && !settings.meta_pixel_enabled)}
+                className="flex items-center gap-1.5 px-4 py-2 bg-gold/20 hover:bg-gold/30 text-gold border border-gold/30 rounded-xl font-medium transition-colors disabled:opacity-40 text-xs min-h-[38px]"
+              >
+                {testingConnection ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+                Test Connection
+              </button>
+            </div>
+          </div>
+
+          <div className="p-6 sm:p-8 space-y-8">
+            {/* ── Development Environment Warning ── */}
+            {isLocalhost && (
+              <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs sm:text-sm flex items-start gap-3">
+                <ShieldAlert className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <div className="font-bold text-amber-950">Local Development Environment Detected (127.0.0.1:8083)</div>
+                  <p className="text-amber-800 leading-relaxed">
+                    Meta's external <b>Event Setup Tool</b> cannot connect to localhost or private development servers from Meta's infrastructure.
+                    To verify browser events locally, use the <b>Meta Pixel Helper</b> browser extension or DevTools Network tab.
+                    Deploy to a public HTTPS domain when testing Meta Event Setup Tool.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {/* ── Overall Architecture Status Bar ── */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-4 rounded-2xl bg-slate-50 border border-border/50 text-xs">
+              <div className="flex flex-col gap-1">
+                <span className="text-mute font-bold uppercase tracking-wider text-[10px]">Browser Pixel</span>
+                <span className={`font-semibold flex items-center gap-1.5 ${isPixelConfigured ? "text-emerald-700" : "text-slate-500"}`}>
+                  <span className={`w-2 h-2 rounded-full ${isPixelConfigured ? "bg-emerald-500 animate-pulse" : "bg-slate-300"}`} />
+                  {isPixelConfigured ? `● Active (${validPixelCount} ID${validPixelCount > 1 ? "s" : ""})` : "Not Configured"}
+                </span>
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <span className="text-mute font-bold uppercase tracking-wider text-[10px]">Conversions API</span>
+                <span className={`font-semibold flex items-center gap-1.5 ${isCapiConfigured ? "text-emerald-700" : "text-slate-500"}`}>
+                  <span className={`w-2 h-2 rounded-full ${isCapiConfigured ? "bg-emerald-500 animate-pulse" : "bg-slate-300"}`} />
+                  {isCapiConfigured ? "● Connected (Server)" : "Not Configured"}
+                </span>
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <span className="text-mute font-bold uppercase tracking-wider text-[10px]">Deduplication</span>
+                <span className={`font-semibold flex items-center gap-1.5 ${isPixelConfigured && isCapiConfigured ? "text-emerald-700" : "text-slate-500"}`}>
+                  <span className={`w-2 h-2 rounded-full ${isPixelConfigured && isCapiConfigured ? "bg-emerald-500" : "bg-slate-300"}`} />
+                  {isPixelConfigured && isCapiConfigured ? "● Healthy (event_id)" : "Requires Both"}
+                </span>
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <span className="text-mute font-bold uppercase tracking-wider text-[10px]">Status</span>
+                <span className={`font-semibold flex items-center gap-1.5 ${hasChanges ? "text-amber-700" : "text-emerald-700"}`}>
+                  {hasChanges ? "● Unsaved Changes" : "✓ Saved"}
+                </span>
+              </div>
+            </div>
+
+            {/* ── UNIFIED CUSTOM CSS/JS & TRACKING CONFIGURATION ── */}
+            <div className="space-y-6 pt-4">
+              <div className="flex items-center justify-between border-b pb-4">
+                <div>
+                  <h3 className="font-display font-semibold text-ink text-base">Custom CSS/JS & Tracking</h3>
+                  <p className="text-xs text-mute mt-0.5">
+                    Paste your official Meta Pixel Code or Google Analytics scripts here. The system automatically detects Meta Pixel IDs and sets up advanced ecommerce tracking.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`px-3 py-1 rounded-full text-xs font-bold flex items-center gap-1.5 ${
+                      pixelIds.length > 0
+                        ? "bg-emerald-100 text-emerald-800"
+                        : "bg-slate-100 text-slate-500"
+                    }`}
+                  >
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        pixelIds.length > 0 ? "bg-emerald-500 animate-pulse" : "bg-slate-400"
+                      }`}
+                    />
+                    {pixelIds.length > 0
+                      ? `Meta Pixel Active (${pixelIds.length})`
+                      : "Pixel Disabled"}
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-6">
+                <div>
+                  <label className="text-xs font-bold text-mute uppercase tracking-wider mb-2 flex items-center justify-between">
+                    <span>Header</span>
+                  </label>
+                  <textarea
+                    rows={6}
+                    placeholder={`<!-- Meta Pixel Code -->\n<script>\n...\n</script>\n<!-- End Meta Pixel Code -->`}
+                    value={settings?.tracking_header_code || ""}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      handleChange("tracking_header_code", val);
+                      
+                      // Auto-extract Meta Pixel IDs from any pasted code
+                      const extracted = extractPixelIdsFromInput(val);
+                      setPixelIds(extracted);
+                      handleChange("meta_pixel_id", extracted.join(", "));
+                      handleChange("meta_pixel_enabled", extracted.length > 0);
+                      setHasChanges(true);
+                    }}
+                    className={`w-full rounded-2xl border px-4 py-3 text-xs font-mono outline-none transition-all text-ink bg-white shadow-sm ${
+                      pixelIds.length > 0
+                        ? "border-emerald-400 focus:border-emerald-500 focus:ring-4 focus:ring-emerald-100"
+                        : "border-border focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
+                    }`}
+                  />
+                  <p className="text-xs text-mute mt-2 flex items-start gap-1.5">
+                    <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 text-blue-600" />
+                    <span>
+                      Scripts placed in the Header will run early before the page loads. Ideal for tracking pixels and core analytics.
+                    </span>
+                  </p>
+                  
+                  {pixelIds.length > 0 && (
+                    <div className="mt-3 p-3 rounded-2xl bg-emerald-50 border border-emerald-200/80 flex flex-col gap-1 text-emerald-950 text-xs font-bold">
+                      <div className="flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span>✓ Auto-detected Meta Pixel ID(s):</span>
+                      </div>
+                      <div className="pl-6 font-mono font-medium text-emerald-700">
+                        {pixelIds.join(", ")}
+                      </div>
+                      <div className="pl-6 font-medium text-emerald-800 text-[10px] mt-1">
+                        Standard events (PageView, AddToCart, Purchase) will automatically be tracked for these pixels.
+                      </div>
+                    </div>
+                  )}
+                </div>
+                
+                <div>
+                  <label className="text-xs font-bold text-mute uppercase tracking-wider mb-2 flex items-center justify-between">
+                    <span>Footer</span>
+                  </label>
+                  <textarea
+                    rows={6}
+                    placeholder={`<!-- Additional Scripts / Third-party Chatbots -->`}
+                    value={settings?.tracking_footer_code || ""}
+                    onChange={(e) => {
+                      handleChange("tracking_footer_code", e.target.value);
+                      setHasChanges(true);
+                    }}
+                    className="w-full rounded-2xl border border-border focus:border-blue-500 focus:ring-4 focus:ring-blue-100 px-4 py-3 text-xs font-mono outline-none transition-all text-ink bg-white shadow-sm"
+                  />
+                  <p className="text-xs text-mute mt-2 flex items-start gap-1.5">
+                    <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 text-blue-600" />
+                    <span>
+                      Scripts placed in the Footer will run after the page content has loaded. Ideal for live chat widgets and non-blocking elements.
+                    </span>
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* ── BROWSER TRACKING STANDARD EVENTS LIST ── */}
+            <div className="space-y-4 pt-6 border-t border-border/50">
+              <div className="flex items-center gap-2">
+                <Zap className="w-4 h-4 text-gold" />
+                <h3 className="font-display font-semibold text-ink text-sm">Automatic Standard Ecommerce Events</h3>
+              </div>
+              <p className="text-xs text-mute">
+                The system automatically generates standard Meta events from real user actions. Admin setup does not require writing custom JavaScript code.
+              </p>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                {[
+                  { name: "PageView", desc: "Every page load & SPA navigation", active: true },
+                  { name: "ViewContent", desc: "Product detail page view", active: true },
+                  { name: "AddToCart", desc: "Successful add to cart action", active: true },
+                  { name: "InitiateCheckout", desc: "Checkout page load with items", active: true },
+                  { name: "Purchase", desc: "Order creation (Idempotent)", active: true },
+                  { name: "Lead", desc: "Contact form submission", active: true },
+                  { name: "Search", desc: "Catalog search action", active: true },
+                ].map((evt) => (
+                  <div key={evt.name} className="p-3 rounded-xl bg-slate-50 border border-border/50 flex flex-col justify-between gap-1">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-ink text-xs">{evt.name}</span>
+                      <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded-full flex items-center gap-1">
+                        <Check className="w-3 h-3" /> Auto
+                      </span>
+                    </div>
+                    <span className="text-[10px] text-mute">{evt.desc}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* ── CONVERSIONS API (CAPI) SECTION ── */}
+            <div className="space-y-6 pt-6 border-t border-border/50">
+              <div className="flex items-center justify-between border-b pb-3">
+                <div>
+                  <h3 className="font-display font-semibold text-ink text-base">Meta Conversions API (CAPI)</h3>
+                  <p className="text-xs text-mute mt-0.5">Dispatches server-side events directly to Meta Graph API to bypass ad-blockers.</p>
+                </div>
+                <Toggle
+                  label="Enable Meta Conversions API"
+                  checked={settings?.meta_capi_enabled || false}
+                  onChange={(val) => handleChange("meta_capi_enabled", val)}
+                  size="lg"
+                />
+              </div>
+
+              {settings?.meta_capi_enabled && (
+                <div className="space-y-5">
+                  <div>
+                    <label className="text-xs font-bold text-mute uppercase tracking-wider mb-2 block">
+                      CAPI Access Token
+                    </label>
+                    <input
+                      type="password"
+                      placeholder="Paste Meta CAPI System User Token"
+                      value={capiTokenInput}
+                      onChange={(e) => handleCapiTokenChange(e.target.value)}
+                      className="w-full rounded-xl border border-border px-4 py-3 text-sm focus:border-blue-500 focus:ring-4 focus:ring-blue-100 outline-none transition-all font-mono text-ink bg-white shadow-sm"
+                    />
+                    <p className="text-xs text-mute mt-1.5 flex items-start gap-1.5">
+                      <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      Tokens are encrypted in the database using PGP and never returned in cleartext to client responses.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-bold text-mute uppercase tracking-wider mb-2 block">
+                      Test Event Code (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. TEST12345 (From Meta Events Manager Test Events tab)"
+                      value={settings?.meta_test_event_code || ""}
+                      onChange={(e) => handleChange("meta_test_event_code", e.target.value)}
+                      className="w-full rounded-xl border border-border px-4 py-3 text-sm focus:border-blue-500 focus:ring-4 focus:ring-blue-100 outline-none transition-all font-mono text-ink bg-white shadow-sm"
+                    />
+                    <p className="text-xs text-amber-700 font-medium mt-1">
+                      ⚠️ Remove Test Event Code before routing production traffic!
+                    </p>
+                  </div>
+
+                  <label className="flex items-center justify-between cursor-pointer pt-2">
+                    <div>
+                      <div className="text-sm font-medium text-ink">Advanced Matching</div>
+                      <div className="text-xs text-mute mt-1">
+                        Hashes (SHA-256) customer details (email, phone, name) for improved Meta CAPI matching.
+                      </div>
+                    </div>
+                    <Toggle
+                      label="Enable advanced matching"
+                      checked={settings?.meta_advanced_matching ?? true}
+                      onChange={(val) => handleChange("meta_advanced_matching", val)}
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between cursor-pointer">
+                    <div>
+                      <div className="text-sm font-medium text-ink">Server Debug Logging</div>
+                      <div className="text-xs text-mute mt-1">
+                        Outputs CAPI Graph API response status to server console logs.
+                      </div>
+                    </div>
+                    <Toggle
+                      label="Enable Meta debug logging"
+                      checked={settings?.meta_debug_logging || false}
+                      onChange={(val) => handleChange("meta_debug_logging", val)}
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
+
+            {/* ── INTERACTIVE TEST MODE PANEL (If active) ── */}
+            {testModeActive && (
+              <div className="p-5 rounded-2xl bg-gradient-to-r from-amber-500/10 via-gold/10 to-amber-500/10 border border-gold/40 space-y-4">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2 text-amber-950 font-bold text-sm">
+                    <Radio className="w-4 h-4 text-amber-600 animate-pulse" />
+                    META TRACKING TEST MODE ACTIVE
+                  </div>
+                  <span className="text-xs text-amber-800">Dispatch test events without placing real orders</span>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => triggerTestEvent("PageView")}
+                    className="px-3 py-1.5 rounded-lg bg-white border border-gold/40 text-xs font-bold text-cocoa-deep hover:bg-gold/20"
+                  >
+                    Test PageView
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => triggerTestEvent("ViewContent")}
+                    className="px-3 py-1.5 rounded-lg bg-white border border-gold/40 text-xs font-bold text-cocoa-deep hover:bg-gold/20"
+                  >
+                    Test ViewContent
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => triggerTestEvent("AddToCart")}
+                    className="px-3 py-1.5 rounded-lg bg-white border border-gold/40 text-xs font-bold text-cocoa-deep hover:bg-gold/20"
+                  >
+                    Test AddToCart
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => triggerTestEvent("InitiateCheckout")}
+                    className="px-3 py-1.5 rounded-lg bg-white border border-gold/40 text-xs font-bold text-cocoa-deep hover:bg-gold/20"
+                  >
+                    Test InitiateCheckout
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => triggerTestEvent("Purchase")}
+                    className="px-3 py-1.5 rounded-lg bg-white border border-gold/40 text-xs font-bold text-cocoa-deep hover:bg-gold/20"
+                  >
+                    Test Purchase
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => triggerTestEvent("Lead")}
+                    className="px-3 py-1.5 rounded-lg bg-white border border-gold/40 text-xs font-bold text-cocoa-deep hover:bg-gold/20"
+                  >
+                    Test Lead
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => triggerTestEvent("Search")}
+                    className="px-3 py-1.5 rounded-lg bg-white border border-gold/40 text-xs font-bold text-cocoa-deep hover:bg-gold/20"
+                  >
+                    Test Search
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* ── LIVE EVENT DIAGNOSTICS LOG PANEL ── */}
+            <div className="space-y-4 pt-6 border-t border-border/50">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Terminal className="w-4 h-4 text-slate-700" />
+                  <h3 className="font-display font-semibold text-ink text-sm">Recent Meta Event Diagnostics</h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={refreshLogs}
+                  className="text-xs text-mute hover:text-ink flex items-center gap-1"
+                >
+                  <RefreshCw className="w-3 h-3" /> Refresh
+                </button>
+              </div>
+
+              {diagnosticLogs.length === 0 ? (
+                <div className="p-6 rounded-2xl bg-slate-50 border border-border/50 text-center text-xs text-mute">
+                  No recent Meta tracking events captured in this browser session yet. Visit the storefront or trigger a test event above.
+                </div>
+              ) : (
+                <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                  {diagnosticLogs.map((log) => (
+                    <div key={log.id} className="p-3 rounded-xl bg-slate-900 text-slate-200 font-mono text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 border border-slate-800">
+                      <div className="flex items-center gap-3">
+                        <span className="font-bold text-gold">{log.eventName}</span>
+                        <span className="text-[10px] text-slate-400">{log.timestamp}</span>
+                        <span className="text-[10px] text-slate-500 truncate max-w-[120px]">ID: {log.eventId}</span>
+                      </div>
+
+                      <div className="flex items-center gap-2 text-[10px]">
+                        <span className={`px-2 py-0.5 rounded ${log.browserSent ? "bg-emerald-950 text-emerald-400 border border-emerald-800" : "bg-slate-800 text-slate-500"}`}>
+                          Browser: {log.browserSent ? "✓ Sent" : "Off"}
+                        </span>
+                        <span className={`px-2 py-0.5 rounded ${log.serverSent ? "bg-emerald-950 text-emerald-400 border border-emerald-800" : "bg-slate-800 text-slate-500"}`}>
+                          Server: {log.serverSent ? "✓ Sent" : "Off"}
+                        </span>
+                        {log.deduplicated && (
+                          <span className="px-2 py-0.5 rounded bg-blue-950 text-blue-400 border border-blue-800">
+                            ✓ Deduplicated
+                          </span>
+                        )}
+                        {log.error && (
+                          <span className="px-2 py-0.5 rounded bg-red-950 text-red-400 border border-red-800 truncate max-w-[150px]">
+                            {log.error}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* ── ADVANCED CUSTOM HTML INJECTION (REMOVED: Consolidated into Custom CSS/JS section above) ── */}
+          </div>
+        </section>
+
+        {/* General Store Information & Contact Cards */}
         <section className="bg-white rounded-3xl shadow-sm border border-border/50 overflow-hidden">
           <div className="p-6 border-b border-border/50 bg-slate-50/50 flex items-center gap-3">
             <div className="h-10 w-10 rounded-xl bg-gold/10 text-gold flex items-center justify-center border border-gold/20 shrink-0">
@@ -442,7 +919,7 @@ function AdminSettings() {
             </div>
             <div>
               <h2 className="text-lg font-display font-semibold text-ink">General Information</h2>
-              <p className="text-sm text-mute">The core details representing your brand.</p>
+              <p className="text-sm text-mute">Core details representing your brand.</p>
             </div>
           </div>
           <div className="p-6 sm:p-8 space-y-6">
@@ -473,28 +950,13 @@ function AdminSettings() {
                   >
                     <option value="BDT">Bangladeshi Taka (৳)</option>
                   </select>
-                  <div className="absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none">
-                    <svg
-                      className="w-4 h-4 text-mute"
-                      fill="none"
-                      stroke="currentColor"
-                      viewBox="0 0 24 24"
-                    >
-                      <path
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        strokeWidth="2"
-                        d="M19 9l-7 7-7-7"
-                      ></path>
-                    </svg>
-                  </div>
                 </div>
               </div>
             </div>
           </div>
         </section>
 
-        {/* Contact Info Card */}
+        {/* Support Contacts Card */}
         <section className="bg-white rounded-3xl shadow-sm border border-border/50 overflow-hidden">
           <div className="p-6 border-b border-border/50 bg-slate-50/50 flex items-center gap-3">
             <div className="h-10 w-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center border border-blue-100 shrink-0">
@@ -539,529 +1001,31 @@ function AdminSettings() {
                 </div>
               </div>
             </div>
-            <div>
-              <label className="mb-2 block text-xs font-bold uppercase tracking-wider text-mute">
-                Public address
-              </label>
-              <textarea
-                rows={3}
-                value={settings?.contact_address || ""}
-                onChange={(event) => handleChange("contact_address", event.target.value)}
-                className="w-full rounded-xl border border-border px-4 py-3 text-sm outline-none focus:border-gold focus:ring-4 focus:ring-gold/10"
-                placeholder="Leave blank to hide the address"
-              />
-            </div>
-            <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
-              {(
-                [
-                  ["facebook_url", "Facebook URL"],
-                  ["instagram_url", "Instagram URL"],
-                  ["youtube_url", "YouTube URL"],
-                ] as const
-              ).map(([field, label]) => (
-                <div key={field}>
-                  <label className="mb-2 block text-xs font-bold uppercase tracking-wider text-mute">
-                    {label}
-                  </label>
-                  <input
-                    type="url"
-                    value={settings?.[field] || ""}
-                    onChange={(event) => handleChange(field, event.target.value)}
-                    className="min-h-11 w-full rounded-xl border border-border px-4 text-sm outline-none focus:border-gold focus:ring-4 focus:ring-gold/10"
-                    placeholder="https://"
-                  />
-                </div>
-              ))}
-            </div>
-          </div>
-        </section>
-
-        <section className="overflow-hidden rounded-3xl border border-border/50 bg-white shadow-sm">
-          <div className="border-b border-border/50 bg-slate-50/50 p-6">
-            <h2 className="font-display text-lg font-semibold text-ink">
-              Policies and customer actions
-            </h2>
-            <p className="mt-1 text-sm text-mute">
-              Unset links and disabled policies stay hidden on the storefront.
-            </p>
-          </div>
-          <div className="space-y-6 p-6 sm:p-8">
-            <label className="flex cursor-pointer items-center justify-between gap-4 rounded-2xl border border-border p-4">
-              <span>
-                <span className="block font-bold text-ink">Enable return requests</span>
-                <span className="mt-1 block text-sm text-mute">
-                  Customers may request review of eligible delivered orders.
-                </span>
-              </span>
-              <Toggle
-                label="Enable return requests"
-                checked={settings?.return_policy_enabled || false}
-                onChange={(value) => handleChange("return_policy_enabled", value)}
-                size="lg"
-              />
-            </label>
-            {settings?.return_policy_enabled && (
-              <div>
-                <label className="mb-2 block text-xs font-bold uppercase tracking-wider text-mute">
-                  Return window in days
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={365}
-                  value={settings.return_window_days || ""}
-                  onChange={(event) =>
-                    handleChange(
-                      "return_window_days",
-                      event.target.value ? Number(event.target.value) : null,
-                    )
-                  }
-                  className="min-h-11 w-full rounded-xl border border-border px-4 text-sm outline-none focus:border-gold focus:ring-4 focus:ring-gold/10"
-                />
-              </div>
-            )}
-            <div className="grid gap-6 md:grid-cols-3">
-              {(
-                [
-                  ["privacy_policy_url", "Privacy policy URL"],
-                  ["terms_url", "Terms URL"],
-                  ["shipping_info_url", "Shipping information URL"],
-                ] as const
-              ).map(([field, label]) => (
-                <div key={field}>
-                  <label className="mb-2 block text-xs font-bold uppercase tracking-wider text-mute">
-                    {label}
-                  </label>
-                  <input
-                    type="url"
-                    value={settings?.[field] || ""}
-                    onChange={(event) => handleChange(field, event.target.value)}
-                    className="min-h-11 w-full rounded-xl border border-border px-4 text-sm outline-none focus:border-gold focus:ring-4 focus:ring-gold/10"
-                    placeholder="https://"
-                  />
-                </div>
-              ))}
-            </div>
-          </div>
-        </section>
-
-        {/* Advanced Preferences Card */}
-        <section className="bg-white rounded-3xl shadow-sm border border-border/50 overflow-hidden">
-          <div className="p-6 border-b border-border/50 bg-slate-50/50 flex items-center gap-3">
-            <div className="h-10 w-10 rounded-xl bg-slate-100 text-slate-600 flex items-center justify-center border border-border/50 shrink-0">
-              <Settings2 className="h-5 w-5" />
-            </div>
-            <div>
-              <h2 className="text-lg font-display font-semibold text-ink">Advanced Preferences</h2>
-              <p className="text-sm text-mute">System-wide toggles and developer options.</p>
-            </div>
-          </div>
-
-          <div className="p-6 sm:p-8 space-y-6">
-            <label
-              className={`flex items-start sm:items-center justify-between cursor-pointer p-5 sm:p-6 rounded-2xl border transition-all ${settings?.maintenance_mode ? "bg-orange-50/50 border-orange-200" : "bg-slate-50 border-border/50 hover:bg-slate-100"}`}
-            >
-              <div className="flex gap-4 items-start sm:items-center pr-4">
-                <div
-                  className={`mt-0.5 sm:mt-0 h-10 w-10 rounded-full flex items-center justify-center shrink-0 ${settings?.maintenance_mode ? "bg-orange-100 text-orange-600" : "bg-white text-slate-400 border border-border/50"}`}
-                >
-                  <ShieldAlert className="w-5 h-5" />
-                </div>
-                <div>
-                  <div className="text-base font-bold text-ink">Maintenance Mode</div>
-                  <div className="text-sm text-mute mt-1">
-                    When enabled, the storefront is hidden and customers will see an "Under
-                    Construction" page. Admin access remains active.
-                  </div>
-                </div>
-              </div>
-              <Toggle
-                label="Enable maintenance mode"
-                checked={settings?.maintenance_mode || false}
-                onChange={(val) => handleChange("maintenance_mode", val)}
-                size="lg"
-              />
-            </label>
-          </div>
-        </section>
-
-        {/* ════════════════════════════════════════════════════════════════════
-            META PIXEL & MARKETING TRACKING CARD
-            ════════════════════════════════════════════════════════════════════ */}
-        <section className="bg-white rounded-3xl shadow-sm border border-border/50 overflow-hidden">
-          <div className="p-5 sm:p-6 border-b border-border/50 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div className="h-10 w-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center border border-blue-100 shrink-0">
-                <Activity className="h-5 w-5" />
-              </div>
-              <div>
-                <h2 className="text-lg font-display font-semibold text-ink">Marketing Tracking</h2>
-                <p className="text-sm text-mute">
-                  Meta Pixel & Conversions API (CAPI) Configuration.
-                </p>
-              </div>
-            </div>
-            <button
-              onClick={handleTestConnection}
-              disabled={
-                testingConnection || (!settings?.meta_capi_enabled && !settings?.meta_pixel_enabled)
-              }
-              className="flex items-center gap-2 px-4 py-2.5 bg-slate-100 text-ink rounded-xl font-medium hover:bg-slate-200 transition-colors disabled:opacity-50 text-sm min-h-[44px]"
-            >
-              {testingConnection ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Play className="w-4 h-4" />
-              )}
-              <span className="hidden sm:inline">Test Connection</span>
-            </button>
-          </div>
-
-          <div className="p-5 sm:p-8 space-y-8">
-            {/* ── Browser Pixel Settings ── */}
-            <div className="space-y-6">
-              <h3 className="font-semibold text-ink text-sm border-b pb-2">
-                Browser Pixel Tracking
-              </h3>
-              <label className="flex items-center justify-between cursor-pointer">
-                <div>
-                  <div className="text-sm font-bold text-ink">Enable Meta Pixel</div>
-                  <div className="text-xs text-mute mt-1">
-                    Injects base script and tracks standard events (PageView, AddToCart, Purchase,
-                    etc).
-                  </div>
-                </div>
-                <Toggle
-                  label="Enable Meta Pixel"
-                  checked={settings?.meta_pixel_enabled || false}
-                  onChange={(val) => handleChange("meta_pixel_enabled", val)}
-                />
-              </label>
-
-              {settings?.meta_pixel_enabled && (
-                <div className="space-y-4">
-                  {/* Status Bar */}
-                  <div
-                    className={`flex items-center gap-3 p-3 rounded-xl border text-sm ${
-                      configuredPixelCount > 0
-                        ? "bg-emerald-50 border-emerald-200 text-emerald-800"
-                        : "bg-amber-50 border-amber-200 text-amber-800"
-                    }`}
-                  >
-                    {configuredPixelCount > 0 ? (
-                      <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    ) : (
-                      <Info className="w-4 h-4 shrink-0" />
-                    )}
-                    <span className="font-medium">
-                      {configuredPixelCount > 0
-                        ? `${configuredPixelCount} Pixel${configuredPixelCount > 1 ? "s" : ""} configured — all events will fire to ${configuredPixelCount > 1 ? "each pixel" : "this pixel"}.`
-                        : "No pixels configured yet. Add a Pixel ID below to start tracking."}
-                    </span>
-                  </div>
-
-                  {/* Pixel IDs List */}
-                  <div>
-                    <label className="text-xs font-bold text-mute uppercase tracking-wider mb-3 block">
-                      Meta Pixel IDs
-                    </label>
-                    <div className="space-y-3">
-                      {pixelIds.map((pid, idx) => (
-                        <div key={idx} className="flex items-center gap-2">
-                          <div className="flex-1 relative">
-                            <div className="absolute left-4 top-1/2 -translate-y-1/2 text-xs font-mono text-mute font-bold">
-                              #{idx + 1}
-                            </div>
-                            <input
-                              type="text"
-                              placeholder="e.g. 1830475385026030"
-                              value={pid}
-                              onChange={(e) => {
-                                // Only allow digits
-                                const val = e.target.value.replace(/\D/g, "");
-                                updatePixelId(idx, val);
-                              }}
-                              className="w-full rounded-xl border border-border pl-12 pr-4 py-3 text-sm font-mono focus:border-blue-500 focus:ring-4 focus:ring-blue-100 outline-none transition-all text-ink bg-white shadow-sm"
-                            />
-                          </div>
-                          <button
-                            onClick={() => removePixelId(idx)}
-                            className="h-11 w-11 flex items-center justify-center rounded-xl border border-red-200 text-red-400 hover:bg-red-50 hover:text-red-600 transition-colors shrink-0"
-                            aria-label={`Remove Pixel #${idx + 1}`}
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      ))}
-
-                      {/* Action Buttons */}
-                      <div className="flex flex-col sm:flex-row gap-2 pt-1">
-                        <button
-                          onClick={() => addPixelId()}
-                          className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-dashed border-gold/50 text-cocoa-deep text-sm font-medium hover:bg-gold/10 transition-colors min-h-[44px] w-full sm:w-auto"
-                        >
-                          <Plus className="w-4 h-4" />
-                          Add Pixel ID
-                        </button>
-                        <button
-                          onClick={() => setShowPasteModal(true)}
-                          className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-dashed border-cocoa/30 text-cocoa text-sm font-medium hover:bg-cream transition-colors min-h-[44px] w-full sm:w-auto"
-                        >
-                          <ClipboardPaste className="w-4 h-4" />
-                          Paste Pixel Code
-                        </button>
-                      </div>
-                    </div>
-
-                    <p className="text-xs text-mute mt-3 flex items-start gap-1.5">
-                      <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                      <span>
-                        Find your Pixel ID in{" "}
-                        <span className="font-semibold">
-                          Meta Events Manager → Data Sources → Your Pixel → Settings
-                        </span>
-                        . It's a 15-16 digit number. All standard events (PageView, AddToCart,
-                        Purchase, etc.) will automatically fire to every pixel listed here.
-                      </span>
-                    </p>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* ── Conversions API Settings ── */}
-            <div className="space-y-6 pt-6 border-t border-border/50">
-              <h3 className="font-semibold text-ink text-sm border-b pb-2">
-                Conversions API (Server-Side)
-              </h3>
-              <label className="flex items-center justify-between cursor-pointer">
-                <div>
-                  <div className="text-sm font-bold text-ink">Enable Conversions API</div>
-                  <div className="text-xs text-mute mt-1">
-                    Sends deduplicated server-side events directly to Meta Graph API to bypass
-                    ad-blockers.
-                  </div>
-                </div>
-                <Toggle
-                  label="Enable Meta Conversions API"
-                  checked={settings?.meta_capi_enabled || false}
-                  onChange={(val) => handleChange("meta_capi_enabled", val)}
-                />
-              </label>
-
-              {settings?.meta_capi_enabled && (
-                <div className="space-y-5">
-                  <div>
-                    <label className="text-xs font-bold text-mute uppercase tracking-wider mb-2 block">
-                      CAPI Access Token
-                      {pixelIds.length > 1 ? "s (comma separated for multiple pixels)" : ""}
-                    </label>
-                    <input
-                      type="password"
-                      placeholder={
-                        pixelIds.length > 1
-                          ? "Paste one CAPI token per pixel"
-                          : "Paste CAPI access token"
-                      }
-                      value={capiTokenInput}
-                      onChange={(e) => handleCapiTokenChange(e.target.value)}
-                      className="w-full rounded-xl border border-border px-4 py-3 text-sm focus:border-blue-500 focus:ring-4 focus:ring-blue-100 outline-none transition-all font-medium text-ink bg-white shadow-sm"
-                    />
-                    <p className="text-xs text-mute mt-1.5 flex items-start gap-1.5">
-                      <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                      Token is encrypted in the database via PGP. Never exposed in frontend source.
-                      {pixelIds.length > 1 &&
-                        " Provide one token per pixel (comma-separated), or a single token if all pixels share the same one."}
-                    </p>
-                  </div>
-
-                  <div>
-                    <label className="text-xs font-bold text-mute uppercase tracking-wider mb-2 block">
-                      Test Event Code (Optional)
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. TEST12345"
-                      value={settings?.meta_test_event_code || ""}
-                      onChange={(e) => handleChange("meta_test_event_code", e.target.value)}
-                      className="w-full rounded-xl border border-border px-4 py-3 text-sm focus:border-blue-500 focus:ring-4 focus:ring-blue-100 outline-none transition-all font-medium text-ink bg-white shadow-sm"
-                    />
-                    <p className="text-xs text-mute mt-1.5">
-                      Only use for testing. Remove this value before going to production!
-                    </p>
-                  </div>
-
-                  <label className="flex items-center justify-between cursor-pointer pt-2">
-                    <div>
-                      <div className="text-sm font-medium text-ink">Advanced Matching</div>
-                      <div className="text-xs text-mute mt-1">
-                        Automatically hash (SHA-256) and send customer details (Email, Phone) with
-                        events.
-                      </div>
-                    </div>
-                    <Toggle
-                      label="Enable advanced matching"
-                      checked={settings?.meta_advanced_matching ?? true}
-                      onChange={(val) => handleChange("meta_advanced_matching", val)}
-                    />
-                  </label>
-
-                  <label className="flex items-center justify-between cursor-pointer">
-                    <div>
-                      <div className="text-sm font-medium text-ink">Debug Logging</div>
-                      <div className="text-xs text-mute mt-1">
-                        Log CAPI requests to server console for troubleshooting.
-                      </div>
-                    </div>
-                    <Toggle
-                      label="Enable Meta debug logging"
-                      checked={settings?.meta_debug_logging || false}
-                      onChange={(val) => handleChange("meta_debug_logging", val)}
-                    />
-                  </label>
-                </div>
-              )}
-            </div>
-
-            {/* ── Tracked Events Summary ── */}
-            {(settings?.meta_pixel_enabled || settings?.meta_capi_enabled) && (
-              <div className="pt-6 border-t border-border/50">
-                <h3 className="font-semibold text-ink text-sm mb-3 flex items-center gap-2">
-                  <Zap className="w-4 h-4 text-gold" />
-                  Auto-Tracked Events
-                </h3>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                  {[
-                    { name: "PageView", desc: "Every page load" },
-                    { name: "ViewContent", desc: "Product detail page" },
-                    { name: "AddToCart", desc: "Add to cart click" },
-                    { name: "InitiateCheckout", desc: "Checkout page visit" },
-                    { name: "Purchase", desc: "Order placed" },
-                    { name: "Lead", desc: "Contact form submit" },
-                  ].map((evt) => (
-                    <div
-                      key={evt.name}
-                      className="p-2.5 rounded-lg bg-slate-50 border border-border/50 text-center"
-                    >
-                      <div className="text-xs font-bold text-ink">{evt.name}</div>
-                      <div className="text-[10px] text-mute mt-0.5">{evt.desc}</div>
-                    </div>
-                  ))}
-                </div>
-                <p className="text-xs text-mute mt-2">
-                  All events fire to both browser pixel{configuredPixelCount > 1 ? "s" : ""} and
-                  CAPI simultaneously with matching event IDs for automatic deduplication.
-                </p>
-              </div>
-            )}
           </div>
         </section>
       </div>
 
       {/* Sticky Save Bar */}
       <div
-        className={`sticky bottom-3 sm:bottom-6 z-50 mt-8 p-3 sm:p-4 bg-white/90 backdrop-blur-lg border border-border/50 rounded-2xl shadow-xl transform transition-all duration-300 ${hasChanges ? "translate-y-0 opacity-100" : "translate-y-8 opacity-0 pointer-events-none"}`}
+        className={`sticky bottom-3 sm:bottom-6 z-50 mt-8 p-3 sm:p-4 bg-white/90 backdrop-blur-lg border border-border/50 rounded-2xl shadow-xl transform transition-all duration-300 ${
+          hasChanges ? "translate-y-0 opacity-100" : "translate-y-8 opacity-0 pointer-events-none"
+        }`}
       >
         <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="text-sm font-medium text-ink text-center sm:text-left">
             You have unsaved changes. Don't forget to save before leaving.
           </div>
           <button
+            type="button"
             onClick={() => handleSave()}
             disabled={mutation.isPending}
             className="w-full sm:w-auto flex items-center justify-center gap-2 bg-cocoa-deep text-cream px-8 py-3 rounded-xl font-bold hover:bg-cocoa transition-all shadow-md active:scale-95 disabled:opacity-50 disabled:active:scale-100 min-h-[44px]"
           >
-            {mutation.isPending ? (
-              <Loader2 className="h-5 w-5 animate-spin" />
-            ) : (
-              <Save className="h-5 w-5" />
-            )}
+            {mutation.isPending ? <Loader2 className="h-5 w-5 animate-spin" /> : <Save className="h-5 w-5" />}
             {mutation.isPending ? "Saving..." : "Save Settings"}
           </button>
         </div>
       </div>
-
-      {/* ════════════════════════════════════════════════════════════════════
-          PASTE PIXEL CODE MODAL
-          ════════════════════════════════════════════════════════════════════ */}
-      {showPasteModal && (
-        <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
-          <div className="bg-white rounded-2xl shadow-2xl max-w-lg w-full overflow-hidden">
-            <div className="flex items-center justify-between p-5 border-b border-border/50">
-              <div>
-                <h3 className="text-lg font-display font-semibold text-ink">
-                  Paste Meta Pixel Code
-                </h3>
-                <p className="text-xs text-mute mt-1">
-                  Paste the full snippet from Meta Events Manager. We'll auto-extract the Pixel ID.
-                </p>
-              </div>
-              <button
-                onClick={() => {
-                  setShowPasteModal(false);
-                  setPasteSnippet("");
-                }}
-                className="h-11 w-11 flex items-center justify-center rounded-lg hover:bg-slate-100 transition-colors"
-                aria-label="Close modal"
-              >
-                <X className="w-5 h-5 text-mute" />
-              </button>
-            </div>
-            <div className="p-5 space-y-4">
-              <textarea
-                value={pasteSnippet}
-                onChange={(e) => setPasteSnippet(e.target.value)}
-                placeholder={`<!-- Meta Pixel Code -->\n<script>\n!function(f,b,e,v,n,t,s)...\nfbq('init', '1234567890');\n...\n</script>`}
-                rows={10}
-                className="w-full rounded-xl border border-border p-4 text-xs font-mono focus:border-violet-500 focus:ring-4 focus:ring-violet-100 outline-none transition-all text-ink bg-slate-50 shadow-inner"
-                spellCheck="false"
-                autoFocus
-              />
-              {pasteSnippet && (
-                <div className="text-sm">
-                  {extractPixelIdFromSnippet(pasteSnippet) ? (
-                    <div className="flex items-center gap-2 text-emerald-700 bg-emerald-50 p-3 rounded-lg border border-emerald-200">
-                      <CheckCircle2 className="w-4 h-4 shrink-0" />
-                      <span>
-                        Detected Pixel ID:{" "}
-                        <span className="font-mono font-bold">
-                          {extractPixelIdFromSnippet(pasteSnippet)}
-                        </span>
-                      </span>
-                    </div>
-                  ) : (
-                    <div className="flex items-center gap-2 text-amber-700 bg-amber-50 p-3 rounded-lg border border-amber-200">
-                      <Info className="w-4 h-4 shrink-0" />
-                      <span>
-                        No Pixel ID found yet. Make sure the code contains fbq('init', '...')
-                      </span>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-            <div className="flex items-center justify-end gap-3 p-5 border-t border-border/50 bg-slate-50/50">
-              <button
-                onClick={() => {
-                  setShowPasteModal(false);
-                  setPasteSnippet("");
-                }}
-                className="px-5 py-2.5 rounded-xl border border-border text-sm font-medium text-mute hover:bg-slate-100 transition-colors min-h-[44px]"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handlePasteExtract}
-                disabled={!pasteSnippet || !extractPixelIdFromSnippet(pasteSnippet)}
-                className="px-5 py-2.5 rounded-xl bg-cocoa-deep text-cream text-sm font-bold hover:bg-cocoa transition-colors disabled:opacity-50 min-h-[44px] flex items-center gap-2"
-              >
-                <Plus className="w-4 h-4" />
-                Add This Pixel
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

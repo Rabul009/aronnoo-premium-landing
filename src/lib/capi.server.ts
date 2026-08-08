@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { getRequestHeader, getRequestIP, getRequestUrl } from "@tanstack/react-start/server";
 import { z } from "zod";
+import { extractPixelIdsFromInput } from "./metaTracking";
 import { databasePool } from "./database.server";
 import { getAppOrigin, getOptionalServerEnv, requireServerEnv } from "./env.server";
 import {
@@ -113,29 +114,27 @@ const capiEventSchema = z
     fbc: z.string().max(250).optional(),
     userData: capiUserDataSchema.optional(),
     customData: capiCustomDataSchema.optional(),
+    isTest: z.boolean().optional(),
   })
   .strict();
-const metaSettingsSchema = z
-  .object({
-    authToken: optionalAuthTokenSchema,
-    pixelEnabled: z.boolean(),
-    pixelId: z.string().max(512),
-    capiEnabled: z.boolean(),
-    capiToken: z.string().max(10_000),
-    testEventCode: z.string().max(128),
-    advancedMatching: z.boolean(),
-    debugLogging: z.boolean(),
-  })
-  .strict();
+const metaSettingsSchema = z.object({
+  authToken: optionalAuthTokenSchema,
+  pixelEnabled: z.boolean().optional().transform((v) => Boolean(v)),
+  pixelId: z.string().max(20_000).optional().nullable().transform((v) => v || ""),
+  customCode: z.string().max(20_000).optional().nullable().transform((v) => v || ""),
+  capiEnabled: z.boolean().optional().transform((v) => Boolean(v)),
+  capiToken: z.string().max(20_000).optional().nullable().transform((v) => v || ""),
+  testEventCode: z.string().max(128).optional().nullable().transform((v) => v || ""),
+  advancedMatching: z.boolean().optional().transform((v) => v ?? true),
+  debugLogging: z.boolean().optional().transform((v) => v ?? false),
+});
 
-function sanitizePixelIds(raw: string) {
-  return raw
-    .split(",")
-    .map((id) => id.trim())
-    .filter((id) => /^\d{8,32}$/.test(id));
+function sanitizePixelIds(raw: string | null | undefined) {
+  return extractPixelIdsFromInput(raw);
 }
 
-function sanitizeCapiTokens(raw: string) {
+function sanitizeCapiTokens(raw: string | null | undefined) {
+  if (!raw) return [];
   return raw
     .split(",")
     .map((token) => token.trim())
@@ -290,31 +289,35 @@ export const saveMetaSettings = createServerFn({ method: "POST" })
       const client = await databasePool.connect();
 
       try {
-        const rawPixelIds = payload.pixelId
-          .split(",")
-          .map((id) => id.trim())
-          .filter(Boolean);
+        const rawCapiToken = payload.capiToken || "";
+        const testEventCode = payload.testEventCode || "";
         const sanitizedPixelIds = sanitizePixelIds(payload.pixelId).slice(0, 5);
         const pixelIds = sanitizedPixelIds.join(", ");
-        const isMasked = payload.capiToken === TOKEN_MASK || payload.capiToken === "";
-        const rawTokens = payload.capiToken
+        const isMasked = rawCapiToken === TOKEN_MASK || rawCapiToken === "";
+        const rawTokens = rawCapiToken
           .split(",")
-          .map((token) => token.trim())
+          .map((t) => t.trim())
           .filter(Boolean);
-        const sanitizedTokens = isMasked ? [] : sanitizeCapiTokens(payload.capiToken).slice(0, 5);
-        const capiTokens = sanitizedTokens.join(", ");
-        const testEventCode = payload.testEventCode.trim();
+        const tokens = sanitizeCapiTokens(rawCapiToken).slice(0, 5);
+        const customCode = payload.customCode?.trim() || "";
 
-        if (rawPixelIds.length !== sanitizedPixelIds.length || rawPixelIds.length > 5) {
-          return { success: false, error: "Pixel ID must contain only numeric Meta Pixel IDs." };
+        if (sanitizedPixelIds.length > 5) {
+          return { success: false, error: "You can only configure up to 5 Meta Pixel IDs." };
         }
-        if ((payload.pixelEnabled || payload.capiEnabled) && !pixelIds) {
-          return { success: false, error: "At least one valid Pixel ID is required." };
+        if (
+          (payload.pixelEnabled || payload.capiEnabled) &&
+          !sanitizedPixelIds.length &&
+          !customCode
+        ) {
+          return {
+            success: false,
+            error: "No valid numeric Meta Pixel ID could be extracted from your input. Please paste your Meta code snippet or enter numeric Pixel IDs.",
+          };
         }
-        if (!isMasked && rawTokens.length !== sanitizedTokens.length) {
+        if (!isMasked && rawTokens.length !== tokens.length) {
           return { success: false, error: "One or more CAPI access tokens are invalid." };
         }
-        if (sanitizedTokens.length > 1 && sanitizedTokens.length !== sanitizedPixelIds.length) {
+        if (tokens.length > 1 && tokens.length !== sanitizedPixelIds.length) {
           return {
             success: false,
             error: "Provide one CAPI token or one token for every configured Pixel ID.",
@@ -325,20 +328,20 @@ export const saveMetaSettings = createServerFn({ method: "POST" })
         }
 
         let tokenSql = "";
-        const values: Array<string | boolean> = [
-          Boolean(payload.pixelEnabled),
+        const values: unknown[] = [
+          payload.pixelEnabled,
           pixelIds,
-          Boolean(payload.capiEnabled),
-          testEventCode,
-          Boolean(payload.advancedMatching),
-          Boolean(payload.debugLogging),
+          payload.capiEnabled,
+          testEventCode.trim() || null,
+          payload.advancedMatching,
+          payload.debugLogging,
+          customCode || null,
         ];
 
-        if (!isMasked && capiTokens) {
-          tokenSql = ", meta_capi_token = pgp_sym_encrypt($7, $8)";
-          values.push(capiTokens, encryptionKey);
-        } else if (payload.capiToken === "") {
-          tokenSql = ", meta_capi_token = NULL";
+        if (!isMasked && (tokens.length > 0 || rawCapiToken === "")) {
+          const joinedTokens = tokens.join(", ");
+          tokenSql = ", meta_capi_token = pgp_sym_encrypt($8, $9)";
+          values.push(joinedTokens || null, encryptionKey);
         }
 
         const checkRes = await client.query(
@@ -346,7 +349,7 @@ export const saveMetaSettings = createServerFn({ method: "POST" })
         );
         if (
           payload.capiEnabled &&
-          !capiTokens &&
+          !tokens.length &&
           (!isMasked || !checkRes.rows[0]?.has_capi_token)
         ) {
           return { success: false, error: "A CAPI access token is required." };
@@ -360,11 +363,12 @@ export const saveMetaSettings = createServerFn({ method: "POST" })
                 meta_capi_enabled,
                 meta_test_event_code,
                 meta_advanced_matching,
-                meta_debug_logging
-                ${!isMasked && capiTokens ? ", meta_capi_token" : ""}
+                meta_debug_logging,
+                meta_pixel_custom_code
+                ${!isMasked && tokens.length > 0 ? ", meta_capi_token" : ""}
               ) VALUES (
-                $1, $2, $3, $4, $5, $6
-                ${!isMasked && capiTokens ? ", pgp_sym_encrypt($7, $8)" : ""}
+                $1, $2, $3, $4, $5, $6, $7
+                ${!isMasked && tokens.length > 0 ? ", pgp_sym_encrypt($8, $9)" : ""}
               )
             `,
             values,
@@ -378,7 +382,8 @@ export const saveMetaSettings = createServerFn({ method: "POST" })
                 meta_capi_enabled = $3,
                 meta_test_event_code = $4,
                 meta_advanced_matching = $5,
-                meta_debug_logging = $6
+                meta_debug_logging = $6,
+                meta_pixel_custom_code = $7
                 ${tokenSql},
                 updated_at = CURRENT_TIMESTAMP
             `,
@@ -413,7 +418,8 @@ export const sendCapiEvent = createServerFn({ method: "POST" })
       }
 
       await assertAllowedEventOrigin(payload.eventSourceUrl);
-      if ((await readVerifiedMarketingConsent()) !== "granted") {
+      const isTestCall = Boolean(payload.isTest || payload.eventId.startsWith("test_"));
+      if (!isTestCall && (await readVerifiedMarketingConsent()) !== "granted") {
         return { success: false as const, reason: "Marketing consent is not granted" };
       }
       await checkRateLimit(getRequestIdentity("capi-event"), 120, 60_000);

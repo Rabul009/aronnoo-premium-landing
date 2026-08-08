@@ -13,7 +13,7 @@ import {
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "../components/ui/sheet";
 import type { CatalogSort } from "../lib/catalog.server";
 import { catalogCategoriesQueryOptions, productListQueryOptions } from "../lib/queryOptions";
-import { trackEvent } from "../lib/tracking";
+import { trackMetaSearch } from "../lib/metaTracking";
 import type { Product } from "../types";
 import { FeatureRouteError } from "../components/FeatureRouteError";
 
@@ -157,7 +157,7 @@ function ShopPage() {
   useEffect(() => {
     if (search.q && lastTrackedSearch.current !== search.q) {
       lastTrackedSearch.current = search.q;
-      void trackEvent({ eventName: "Search", payload: { search_string: search.q } });
+      void trackMetaSearch(search.q);
     }
   }, [search.q]);
 

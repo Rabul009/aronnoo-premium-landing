@@ -22,7 +22,7 @@ import {
   FileText,
   ShieldCheck,
 } from "lucide-react";
-import { trackEvent } from "../lib/tracking";
+import { trackMetaInitiateCheckout, trackMetaPurchase } from "../lib/metaTracking";
 import {
   createOrder,
   quoteCheckout,
@@ -369,17 +369,10 @@ function CheckoutContent() {
       !initiatedCheckoutRef.current
     ) {
       initiatedCheckoutRef.current = true;
-      const totalQuantity = items.reduce((acc, item) => acc + item.quantity, 0);
-      void trackEvent({
-        eventName: "InitiateCheckout",
-        payload: {
-          content_type: "product",
-          content_ids: items.map((i) => i.product.id),
-          contents: items.map((i) => ({ id: i.product.id, quantity: i.quantity })),
-          value: quote.totalCents / 100,
-          currency: "BDT",
-          num_items: totalQuantity,
-        },
+      void trackMetaInitiateCheckout({
+        items: items.map((i) => ({ id: i.product.id, quantity: i.quantity, price: Number(i.product.price) })),
+        totalValue: quote.totalCents / 100,
+        currency: "BDT",
       });
     }
   }, [hasHydrated, items, quote, quoteLoading, selectedDeliveryZone]);
@@ -480,23 +473,15 @@ function CheckoutContent() {
 
       const data = res.order;
 
-      const totalQuantity = items.reduce((acc, item) => acc + item.quantity, 0);
-      void trackEvent({
-        eventName: "Purchase",
-        eventId: data.id,
+      void trackMetaPurchase({
+        orderId: data.id,
+        totalAmount: Number(data.total_amount),
+        currency: "BDT",
+        items: items.map((i) => ({ id: i.product.id, quantity: i.quantity, price: Number(i.product.price) })),
         userData: {
           ph: validatedForm.phone,
           fn: validatedForm.fullName,
           em: user?.email,
-        },
-        payload: {
-          content_type: "product",
-          value: Number(data.total_amount),
-          currency: "BDT",
-          content_ids: items.map((i) => i.product.id),
-          contents: items.map((i) => ({ id: i.product.id, quantity: i.quantity })),
-          num_items: totalQuantity,
-          order_id: data.id,
         },
       }).catch(() => undefined);
 

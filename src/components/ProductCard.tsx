@@ -6,7 +6,7 @@ import { useWishlistStore } from "../store/wishlistStore";
 import { useCartStore } from "../store/cartStore";
 import { useAuth } from "../lib/auth";
 import { getPrimaryImage } from "../lib/imageUtils";
-import { trackEvent } from "../lib/tracking";
+import { trackMetaAddToCart } from "../lib/metaTracking";
 import { toast } from "sonner";
 import { ResponsiveProductImage } from "./ResponsiveProductImage";
 
@@ -52,17 +52,11 @@ function ProductCardComponent({ product }: { product: Product }) {
       );
       return;
     }
-    void trackEvent({
-      eventName: "AddToCart",
-      payload: {
-        content_ids: [product.id],
-        contents: [{ id: product.id, quantity: result.acceptedDelta }],
-        content_name: product.name,
-        content_category: product.category,
-        content_type: "product",
-        value: Number(product.price) * result.acceptedDelta,
-        currency: "BDT",
-      },
+    void trackMetaAddToCart({
+      productId: product.id,
+      productName: product.name,
+      price: Number(product.price),
+      quantity: result.acceptedDelta,
     });
     toast.success("Added to cart", { description: product.name });
   }

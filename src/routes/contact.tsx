@@ -17,7 +17,7 @@ import { toast } from "sonner";
 import { z } from "zod";
 import { submitContactMessage } from "../lib/contact.server";
 import { getPublicBootstrapFromMatches, usePublicBootstrap } from "../lib/bootstrap";
-import { trackEvent } from "../lib/tracking";
+import { trackMetaLead } from "../lib/metaTracking";
 import { useOnlineStatus } from "../hooks/useOnlineStatus";
 
 const contactSchema = z.object({
@@ -77,9 +77,10 @@ function ContactPage() {
     }
     const result = await submitContactMessage({ data: values });
     if (!result.success) throw new Error(result.error);
-    void trackEvent({
-      eventName: "Lead",
-      userData: { em: values.email, fn: values.firstName, ln: values.lastName },
+    void trackMetaLead({
+      email: values.email,
+      firstName: values.firstName,
+      lastName: values.lastName,
     });
     form.reset();
     setSubmitted(true);

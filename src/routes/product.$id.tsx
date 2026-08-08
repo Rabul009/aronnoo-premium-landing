@@ -14,7 +14,7 @@ import {
 import { useCartStore } from "../store/cartStore";
 import { useWishlistStore } from "../store/wishlistStore";
 import { useAuth } from "../lib/auth";
-import { trackEvent } from "../lib/tracking";
+import { trackMetaViewContent, trackMetaAddToCart } from "../lib/metaTracking";
 import { toast } from "sonner";
 import { ProductGallery } from "../components/ui/ProductGallery";
 import { getAllImages, getPrimaryImage } from "../lib/imageUtils";
@@ -113,17 +113,11 @@ function ProductPage() {
   useEffect(() => {
     if (product && lastTrackedProductId.current !== product.id) {
       lastTrackedProductId.current = product.id;
-      void trackEvent({
-        eventName: "ViewContent",
-        payload: {
-          content_ids: [product.id],
-          contents: [{ id: product.id, quantity: 1 }],
-          content_name: product.name,
-          content_category: product.category,
-          content_type: "product",
-          value: Number(product.price),
-          currency: "BDT",
-        },
+      void trackMetaViewContent({
+        productId: product.id,
+        productName: product.name,
+        price: Number(product.price),
+        category: product.category,
       });
     }
   }, [product]);
@@ -141,16 +135,11 @@ function ProductPage() {
       );
       return;
     }
-    void trackEvent({
-      eventName: "AddToCart",
-      payload: {
-        content_ids: [product.id],
-        contents: [{ id: product.id, quantity: result.acceptedDelta }],
-        content_name: product.name,
-        content_type: "product",
-        value: Number(product.price) * result.acceptedDelta,
-        currency: "BDT",
-      },
+    void trackMetaAddToCart({
+      productId: product.id,
+      productName: product.name,
+      price: Number(product.price),
+      quantity: result.acceptedDelta,
     });
 
     toast.success("Added to cart", {

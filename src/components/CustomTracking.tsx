@@ -23,7 +23,37 @@ export function CustomTracking({ settings }: { settings: PublicStoreSettings }) 
     (window as unknown as Record<string, unknown>)._customTrackingInjected = true;
 
     try {
-      appendTrackingResources(settings.tracking_resources || []);
+      const injectRawHtml = (html: string, target: HTMLElement, position: "start" | "end" = "end") => {
+        if (!html.trim()) return;
+        const template = document.createElement("template");
+        template.innerHTML = html;
+        const fragment = document.createDocumentFragment();
+        
+        for (const node of Array.from(template.content.childNodes)) {
+          if (node instanceof HTMLScriptElement) {
+            const script = document.createElement("script");
+            if (node.src) script.src = node.src;
+            script.textContent = node.textContent;
+            script.async = node.async;
+            script.type = node.type || "text/javascript";
+            fragment.appendChild(script);
+          } else {
+            fragment.appendChild(node.cloneNode(true));
+          }
+        }
+        if (position === "start") target.insertBefore(fragment, target.firstChild);
+        else target.appendChild(fragment);
+      };
+
+      if ((settings as any).tracking_header_code) {
+        injectRawHtml((settings as any).tracking_header_code, document.head, "end");
+      }
+      if ((settings as any).tracking_body_code) {
+        injectRawHtml((settings as any).tracking_body_code, document.body, "start");
+      }
+      if ((settings as any).tracking_footer_code) {
+        injectRawHtml((settings as any).tracking_footer_code, document.body, "end");
+      }
     } catch {
       clientLogger.error("tracking.resource_injection_failed");
     }
