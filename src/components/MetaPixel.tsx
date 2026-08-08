@@ -2,8 +2,6 @@ import { useEffect, useState } from "react";
 import { useLocation } from "@tanstack/react-router";
 import { trackMetaEvent } from "../lib/tracking";
 import type { PublicStoreSettings } from "../lib/settings.server";
-import { useMarketingConsent } from "../lib/consent";
-
 let lastPageViewHref = "";
 
 function getPixelIds(raw: string) {
@@ -72,10 +70,6 @@ export function MetaPixel({ settings }: { settings: PublicStoreSettings }) {
   useEffect(() => {
     let cancelled = false;
     async function initialize() {
-      if (choice !== "granted") {
-        setSettingsReady(false);
-        return;
-      }
       try {
         const pixelIds =
           settings.meta_pixel_enabled && settings.meta_pixel_id
@@ -100,13 +94,13 @@ export function MetaPixel({ settings }: { settings: PublicStoreSettings }) {
     return () => {
       cancelled = true;
     };
-  }, [choice, settings.meta_pixel_enabled, settings.meta_pixel_id]);
+  }, [settings.meta_pixel_enabled, settings.meta_pixel_id]);
 
   useEffect(() => {
-    if (choice !== "granted" || !settingsReady || !href || lastPageViewHref === href) return;
+    if (!settingsReady || !href || lastPageViewHref === href) return;
     lastPageViewHref = href;
     void trackMetaEvent({ eventName: "PageView" });
-  }, [choice, href, settingsReady]);
+  }, [href, settingsReady]);
 
   return null;
 }

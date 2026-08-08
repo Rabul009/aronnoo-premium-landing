@@ -1,5 +1,5 @@
 import { sendCapiEvent } from "./capi.server";
-import { hasClientMarketingConsent } from "./consent";
+
 import { clientLogger } from "./logger";
 
 export type TrackingPayload = Record<string, unknown>;
@@ -58,7 +58,6 @@ export async function trackEvent({ eventName, payload = {}, eventId, userData }:
   if (typeof window === "undefined") return { eventId: eventId || "", sent: false };
 
   const id = eventId || uuidv4();
-  if (!hasClientMarketingConsent()) return { eventId: id, sent: false };
   let purchaseLockKey: string | null = null;
 
   if (eventName === "Purchase" && payload.order_id) {

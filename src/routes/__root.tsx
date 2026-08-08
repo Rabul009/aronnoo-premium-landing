@@ -36,9 +36,6 @@ const WebVitalsReporter = lazy(() =>
 );
 
 function MarketingTracking({ settings }: { settings: PublicStoreSettings }) {
-  const { choice } = useMarketingConsent();
-  if (choice !== "granted") return null;
-
   return (
     <Suspense fallback={null}>
       <MetaPixel settings={settings} />
