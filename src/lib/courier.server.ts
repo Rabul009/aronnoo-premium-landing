@@ -1,6 +1,6 @@
 import { getOptionalServerEnv, requireServerEnv } from "./env.server";
 
-const DEFAULT_STEADFAST_API_BASE_URL = "https://portal.packzy.com/api/v1";
+const DEFAULT_STEADFAST_API_BASE_URL = "https://portal.steadfast.com.bd/api/v1";
 
 export type CourierPayload = {
   invoice: string;
