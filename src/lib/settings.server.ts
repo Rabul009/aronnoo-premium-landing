@@ -57,7 +57,7 @@ const storeSettingsUpdateSchema = z
     instagram_url: z.string().max(500).optional(),
     youtube_url: z.string().max(500).optional(),
     return_policy_enabled: z.boolean().optional(),
-    return_window_days: z.coerce.number().int().min(1).max(365).nullable().optional(),
+    return_window_days: z.union([z.coerce.number().int().min(1).max(365), z.null()]).optional(),
     privacy_policy_url: z.string().max(500).optional(),
     terms_url: z.string().max(500).optional(),
     shipping_info_url: z.string().max(500).optional(),

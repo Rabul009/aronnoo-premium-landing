@@ -389,9 +389,20 @@ function AdminSettings() {
 
   async function handleSave(e?: React.FormEvent) {
     if (e) e.preventDefault();
-    if (!settings) return;
+    if (!settings || mutation.isPending) return;
     mutation.mutate();
   }
+
+  // Auto-save effect
+  useEffect(() => {
+    if (!hasChanges || !settings || mutation.isPending) return;
+
+    const timeoutId = setTimeout(() => {
+      mutation.mutate();
+    }, 1500); // 1.5 second debounce
+
+    return () => clearTimeout(timeoutId);
+  }, [settings, hasChanges, capiTokenInput, pixelInput, isTokenModified, mutation.isPending]);
 
   // Interactive Test Actions
   async function triggerTestEvent(type: string) {
@@ -1005,25 +1016,24 @@ function AdminSettings() {
         </section>
       </div>
 
-      {/* Sticky Save Bar */}
+      {/* Sticky Auto-Save Status Bar */}
       <div
-        className={`sticky bottom-3 sm:bottom-6 z-50 mt-8 p-3 sm:p-4 bg-white/90 backdrop-blur-lg border border-border/50 rounded-2xl shadow-xl transform transition-all duration-300 ${
-          hasChanges ? "translate-y-0 opacity-100" : "translate-y-8 opacity-0 pointer-events-none"
+        className={`fixed bottom-3 sm:bottom-6 right-3 sm:right-6 z-50 p-3 sm:p-4 bg-white/90 backdrop-blur-lg border border-border/50 rounded-2xl shadow-xl transform transition-all duration-300 ${
+          hasChanges || mutation.isPending ? "translate-y-0 opacity-100" : "translate-y-8 opacity-0 pointer-events-none"
         }`}
       >
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
-          <div className="text-sm font-medium text-ink text-center sm:text-left">
-            You have unsaved changes. Don't forget to save before leaving.
-          </div>
-          <button
-            type="button"
-            onClick={() => handleSave()}
-            disabled={mutation.isPending}
-            className="w-full sm:w-auto flex items-center justify-center gap-2 bg-cocoa-deep text-cream px-8 py-3 rounded-xl font-bold hover:bg-cocoa transition-all shadow-md active:scale-95 disabled:opacity-50 disabled:active:scale-100 min-h-[44px]"
-          >
-            {mutation.isPending ? <Loader2 className="h-5 w-5 animate-spin" /> : <Save className="h-5 w-5" />}
-            {mutation.isPending ? "Saving..." : "Save Settings"}
-          </button>
+        <div className="flex items-center gap-3">
+          {mutation.isPending ? (
+            <>
+              <Loader2 className="h-5 w-5 animate-spin text-gold" />
+              <span className="text-sm font-medium text-ink">Auto-saving...</span>
+            </>
+          ) : (
+            <>
+              <Save className="h-5 w-5 text-mute" />
+              <span className="text-sm font-medium text-mute">Unsaved changes...</span>
+            </>
+          )}
         </div>
       </div>
     </div>
