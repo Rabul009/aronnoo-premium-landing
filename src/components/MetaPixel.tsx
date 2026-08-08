@@ -139,5 +139,23 @@ export function MetaPixel({ settings }: { settings: PublicStoreSettings }) {
     void trackMetaPageView(href);
   }, [href, settingsReady]);
 
-  return null;
+  if (!settings.meta_pixel_enabled || choice !== "granted") return null;
+
+  const validPixelIds = getValidPixelIds(settings.meta_pixel_id);
+  if (validPixelIds.length === 0) return null;
+
+  return (
+    <noscript>
+      {validPixelIds.map((id) => (
+        <img
+          key={id}
+          height="1"
+          width="1"
+          style={{ display: "none" }}
+          src={`https://www.facebook.com/tr?id=${id}&ev=PageView&noscript=1`}
+          alt=""
+        />
+      ))}
+    </noscript>
+  );
 }
