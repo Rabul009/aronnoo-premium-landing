@@ -119,7 +119,6 @@ function CheckoutContent() {
   const [deliveryZones, setDeliveryZones] = useState<DeliveryZone[]>([]);
   const [deliveryZonesLoading, setDeliveryZonesLoading] = useState(true);
   const [selectedDeliveryZoneId, setSelectedDeliveryZoneId] = useState("");
-  const [termsAccepted, setTermsAccepted] = useState(false);
 
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState(false);
@@ -170,8 +169,7 @@ function CheckoutContent() {
     Boolean(selectedDeliveryZoneId && selectedDeliveryZone) &&
     Boolean(quote) &&
     !quoteLoading &&
-    !quoteError &&
-    termsAccepted;
+    !quoteError;
 
   useEffect(() => {
     let cancelled = false;
@@ -431,11 +429,6 @@ function CheckoutContent() {
       submittingRef.current = false;
       return;
     }
-    if (!termsAccepted) {
-      toast.error("Please agree to the Terms & Conditions.");
-      submittingRef.current = false;
-      return;
-    }
     if (!selectedDeliveryZoneId || !selectedDeliveryZone) {
       toast.error("Please select an available delivery zone.");
       submittingRef.current = false;
@@ -668,18 +661,6 @@ function CheckoutContent() {
       </div>
 
       <div className="space-y-4 hidden lg:block">
-        <label className="flex items-center gap-2 cursor-pointer group">
-          <input
-            type="checkbox"
-            checked={termsAccepted}
-            onChange={(e) => setTermsAccepted(e.target.checked)}
-            className="w-5 h-5 rounded border-border text-gold focus:ring-gold bg-white cursor-pointer shrink-0"
-          />
-          <span className="text-sm text-slate-500 font-medium select-none group-hover:text-slate-700 transition-colors">
-            I confirm the delivery details and cash-on-delivery total.
-          </span>
-        </label>
-
         <button
           type="submit"
           form="checkout-form"
@@ -1000,18 +981,6 @@ function CheckoutContent() {
 
               {/* Final Submission Section */}
               <div className="mt-8 space-y-4 border-t border-border/50 pt-6 lg:hidden">
-                <label className="flex items-center gap-2 cursor-pointer group">
-                  <input
-                    type="checkbox"
-                    checked={termsAccepted}
-                    onChange={(e) => setTermsAccepted(e.target.checked)}
-                    className="w-5 h-5 rounded border-border text-gold focus:ring-gold bg-white cursor-pointer shrink-0"
-                  />
-                  <span className="text-sm text-slate-500 font-medium select-none group-hover:text-slate-700 transition-colors">
-                    I confirm the delivery details and cash-on-delivery total.
-                  </span>
-                </label>
-
                 <button
                   type="submit"
                   id="purchase-submit-btn"

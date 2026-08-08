@@ -1,7 +1,8 @@
 import { createServerFn } from "@tanstack/react-start";
-import { getRequestUrl } from "@tanstack/react-start/server";
+import { getCookie, getRequestUrl } from "@tanstack/react-start/server";
 import { z } from "zod";
 import { getServerAuthActions } from "./admin-auth.server";
+import { issueSignedAdminSession } from "./admin-session.server";
 import { databasePool } from "./database.server";
 import { assertTrustedRequestOrigin, checkRateLimit, getRequestIdentity } from "./security.server";
 import {
@@ -100,6 +101,26 @@ export const signInCustomer = createServerFn({ method: "POST" })
         };
       }
       await upsertCustomerProfile(result.user);
+
+      // If the user is a registered admin, issue the signed admin session
+      // cookie so that the /admin route's beforeLoad check will pass.
+      try {
+        const { rows } = await databasePool.query<{ is_admin: boolean }>(
+          "SELECT public.check_is_admin_by_id($1::uuid) AS is_admin",
+          [result.user.id],
+        );
+        if (rows[0]?.is_admin) {
+          const accessToken = getCookie("insforge_access_token")
+            ?.replace(/^Bearer\s+/i, "")
+            .trim();
+          if (accessToken) {
+            await issueSignedAdminSession(result.user.id, accessToken);
+          }
+        }
+      } catch {
+        // Non-fatal: admin session issuance failure should not block sign-in.
+      }
+
       return { success: true as const };
     } catch (error) {
       logServerError("Customer sign-in failed", error);

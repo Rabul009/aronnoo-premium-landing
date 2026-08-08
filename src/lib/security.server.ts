@@ -7,7 +7,7 @@ import {
   getRequestUrl,
 } from "@tanstack/react-start/server";
 import { databasePool } from "./database.server";
-import { getAppOrigin, getPublicInsforgeConfig } from "./env.server";
+import { getAppOrigin, getOptionalServerEnv, getPublicInsforgeConfig } from "./env.server";
 import { issueSignedAdminSession, readSignedAdminSession } from "./admin-session.server";
 
 type RateLimitEntry = {
@@ -188,7 +188,16 @@ export async function assertTrustedRequestOrigin() {
   const suppliedOrigin = getRequestOrigin();
   const requestOrigin = getRequestUrl({ xForwardedHost: true, xForwardedProto: true }).origin;
   const configuredOrigin = await getAppOrigin();
+
   const allowedOrigins = new Set([requestOrigin, configuredOrigin].filter(Boolean));
+
+  // Also accept any additional aliases (e.g. www subdomain, insforge.site)
+  const aliases = (await getOptionalServerEnv("APP_ORIGIN_ALIASES")) ?? "";
+  for (const alias of aliases.split(",")) {
+    const trimmed = alias.trim();
+    if (trimmed) allowedOrigins.add(trimmed);
+  }
+
   if (suppliedOrigin && !allowedOrigins.has(suppliedOrigin)) {
     throw publicError("Request origin is not allowed.");
   }
