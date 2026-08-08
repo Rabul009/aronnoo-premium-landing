@@ -7,6 +7,13 @@ const connectionString = process.env.DATABASE_URL || process.env.DB_URL || "";
 const insforgeUrl = process.env.VITE_INSFORGE_URL || "";
 const insforgeAnonKey = process.env.VITE_INSFORGE_ANON_KEY || "";
 const e2eTestPassword = process.env.E2E_TEST_PASSWORD || "";
+const testBackendKind = process.env.E2E_BACKEND_KIND || "";
+const mutationConfirmation = process.env.E2E_ALLOW_MUTATIONS || "";
+const expectedInsforgeOrigin = process.env.E2E_EXPECTED_INSFORGE_ORIGIN || "";
+const expectedDatabaseHost = process.env.E2E_EXPECTED_DATABASE_HOST || "";
+const expectedDatabaseName = process.env.E2E_EXPECTED_DATABASE_NAME || "";
+
+const PRODUCTION_LIKE_HOST = /(^|[.-])(prod|production|main|live)([.-]|$)/i;
 
 function redactTestOutput(value) {
   return String(value || "Test failed")
@@ -26,11 +33,65 @@ function assertRequiredEnvironment() {
       "DATABASE_URL or DB_URL, VITE_INSFORGE_URL, VITE_INSFORGE_ANON_KEY, and a strong E2E_TEST_PASSWORD are required.",
     );
   }
+
+  if (mutationConfirmation !== "ARONNOO_ISOLATED_TEST_BACKEND") {
+    throw new Error(
+      "E2E mutations are locked. Set E2E_ALLOW_MUTATIONS to the documented isolated-backend confirmation.",
+    );
+  }
+  if (!new Set(["audit", "test", "local"]).has(testBackendKind)) {
+    throw new Error("E2E_BACKEND_KIND must be audit, test, or local.");
+  }
+  if (!expectedInsforgeOrigin || !expectedDatabaseHost || !expectedDatabaseName) {
+    throw new Error(
+      "Exact E2E_EXPECTED_INSFORGE_ORIGIN, E2E_EXPECTED_DATABASE_HOST, and E2E_EXPECTED_DATABASE_NAME values are required.",
+    );
+  }
+
+  const apiUrl = new URL(insforgeUrl);
+  const databaseUrl = new URL(connectionString);
+  const normalizedExpectedOrigin = new URL(expectedInsforgeOrigin).origin;
+  if (apiUrl.origin !== normalizedExpectedOrigin) {
+    throw new Error("InsForge origin does not match the explicitly approved E2E origin.");
+  }
+  if (
+    databaseUrl.hostname !== expectedDatabaseHost ||
+    databaseUrl.pathname.slice(1) !== expectedDatabaseName
+  ) {
+    throw new Error("Database identity does not match the explicitly approved E2E database.");
+  }
+  if (
+    PRODUCTION_LIKE_HOST.test(apiUrl.hostname) ||
+    PRODUCTION_LIKE_HOST.test(databaseUrl.hostname) ||
+    PRODUCTION_LIKE_HOST.test(testBackendKind)
+  ) {
+    throw new Error("Production-like backend identities are never accepted by the E2E runner.");
+  }
+  if (databaseUrl.hostname !== "localhost" && databaseUrl.hostname !== "127.0.0.1") {
+    const sslMode = databaseUrl.searchParams.get("sslmode");
+    if (sslMode !== "require" && sslMode !== "verify-full") {
+      throw new Error("Remote E2E database connections must require TLS.");
+    }
+  }
+}
+
+function installNetworkGuard() {
+  const approvedOrigin = new URL(insforgeUrl).origin;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (input, init) => {
+    const rawUrl = typeof input === "string" || input instanceof URL ? input : input.url;
+    const target = new URL(rawUrl, approvedOrigin);
+    if (target.origin !== approvedOrigin) {
+      throw new Error(`Automated tests blocked an unapproved network origin: ${target.origin}`);
+    }
+    return originalFetch(input, init);
+  };
 }
 
 async function main() {
   console.log("============================================================");
   assertRequiredEnvironment();
+  installNetworkGuard();
   console.log("              ARONNOO E2E TEST RUNNER INITIALIZING          ");
   console.log("============================================================");
 
@@ -56,6 +117,10 @@ async function main() {
   let insforge;
   try {
     await pgClient.connect();
+    const identity = await pgClient.query("SELECT current_database() AS database_name");
+    if (identity.rows[0]?.database_name !== expectedDatabaseName) {
+      throw new Error("Connected database identity differs from the approved E2E database.");
+    }
     console.log("Connected to PostgreSQL database successfully.");
 
     insforge = createClient({ baseUrl: insforgeUrl, anonKey: insforgeAnonKey });
@@ -227,10 +292,13 @@ async function main() {
   };
 
   try {
-    fs.writeFileSync("e2e-test-report.json", JSON.stringify(report, null, 2), "utf8");
-    console.log("Wrote E2E test report to e2e-test-report.json");
+    const artifactDir = path.resolve(".artifacts/e2e");
+    fs.mkdirSync(artifactDir, { recursive: true });
+    const reportPath = path.join(artifactDir, "e2e-test-report.json");
+    fs.writeFileSync(reportPath, JSON.stringify(report, null, 2), "utf8");
+    console.log("Wrote E2E test report to ignored artifact storage.");
   } catch {
-    console.error("Failed to write e2e-test-report.json");
+    console.error("Failed to write the E2E report.");
   }
 
   // Close database connection

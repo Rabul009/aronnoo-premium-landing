@@ -1,13 +1,14 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useCartStore } from "../store/cartStore";
 import { getPrimaryImage } from "../lib/imageUtils";
+import { ResponsiveProductImage } from "../components/ResponsiveProductImage";
 import { Trash2, Minus, Plus, ArrowRight } from "lucide-react";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/cart")({
   head: () => ({
     meta: [
-      { title: "Your Cart | Aronnoo Store" },
+      { title: "Your Cart | Online Store" },
       { name: "robots", content: "noindex, nofollow, noarchive" },
     ],
   }),
@@ -58,9 +59,11 @@ function CartPage() {
                       className="w-20 h-24 sm:w-32 sm:h-32 shrink-0 rounded-xl bg-cream overflow-hidden relative"
                     >
                       {imageUrl ? (
-                        <img
+                        <ResponsiveProductImage
                           src={imageUrl}
                           alt={item.product.name}
+                          widths={[160, 240, 320]}
+                          sizes="96px"
                           loading="lazy"
                           decoding="async"
                           className="h-full w-full object-cover"

@@ -1,17 +1,15 @@
-import { createFileRoute, useNavigate, Link } from "@tanstack/react-router";
+import { createFileRoute, useNavigate, Link, notFound } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { insforge } from "../lib/insforge";
 import { Product } from "../types";
 import {
   ChevronRight,
   Heart,
+  Loader2,
   Minus,
   Plus,
   ShoppingBag,
   ShieldCheck,
   Truck,
-  ArrowLeftRight,
-  Star,
 } from "lucide-react";
 import { useCartStore } from "../store/cartStore";
 import { useWishlistStore } from "../store/wishlistStore";
@@ -20,176 +18,55 @@ import { trackEvent } from "../lib/tracking";
 import { toast } from "sonner";
 import { ProductGallery } from "../components/ui/ProductGallery";
 import { getAllImages, getPrimaryImage } from "../lib/imageUtils";
-
-const FALLBACK_PRODUCTS: Record<string, Product> = {
-  "fb-1": {
-    id: "fb-1",
-    name: "Luxe Leather Handbag",
-    description: "A luxurious and spacious handbag crafted from premium quality leather.",
-    price: 89.99,
-    compare_price: 119.99,
-    category: "Women Fashion",
-    image_url: "/assets/p-handbag.webp",
-    images: ["/assets/p-handbag.webp"],
-    stock: 10,
-    is_active: true,
-    rating: 4.5,
-    reviews: 128,
-  },
-  "fb-2": {
-    id: "fb-2",
-    name: "Minimalist Watch",
-    description: "A clean, modern watch with a minimalist face and premium leather strap.",
-    price: 59.99,
-    compare_price: 79.99,
-    category: "Men Fashion",
-    image_url: "/assets/p-watch.webp",
-    images: ["/assets/p-watch.webp"],
-    stock: 10,
-    is_active: true,
-    rating: 5,
-    reviews: 96,
-  },
-  "fb-3": {
-    id: "fb-3",
-    name: "Aurora Eau de Parfum",
-    description: "A captivating, long-lasting fragrance with floral and warm amber notes.",
-    price: 49.99,
-    compare_price: 69.99,
-    category: "Beauty & Skincare",
-    image_url: "/assets/p-perfume.webp",
-    images: ["/assets/p-perfume.webp"],
-    stock: 10,
-    is_active: true,
-    rating: 4.5,
-    reviews: 213,
-  },
-  "fb-4": {
-    id: "fb-4",
-    name: "Wireless Over-Ear Headphones",
-    description:
-      "Premium sound experience with active noise cancellation and 40-hour battery life.",
-    price: 79.99,
-    compare_price: 99.99,
-    category: "Tech & Gadgets",
-    image_url: "/assets/p-headphones.webp",
-    images: ["/assets/p-headphones.webp"],
-    stock: 10,
-    is_active: true,
-    rating: 4.8,
-    reviews: 89,
-  },
-  "fb-5": {
-    id: "fb-5",
-    name: "Ceramic Home Vase",
-    description: "Elegant handcrafted ceramic vase that complements any modern home decor.",
-    price: 34.99,
-    compare_price: 49.99,
-    category: "Home & Decor",
-    image_url: "/assets/p-vase.webp",
-    images: ["/assets/p-vase.webp"],
-    stock: 10,
-    is_active: true,
-    rating: 4.5,
-    reviews: 74,
-  },
-  "fb-6": {
-    id: "fb-6",
-    name: "Revive Face Serum",
-    description: "Rejuvenating serum formulated to hydrate, brighten, and restore youthful skin.",
-    price: 27.99,
-    compare_price: 39.99,
-    category: "Beauty & Skincare",
-    image_url: "/assets/p-serum.webp",
-    images: ["/assets/p-serum.webp"],
-    stock: 10,
-    is_active: true,
-    rating: 4.5,
-    reviews: 155,
-  },
-  "fb-7": {
-    id: "fb-7",
-    name: "Smart LED Lamp",
-    description: "Smart LED lamp with customizable colors, schedule settings, and voice control.",
-    price: 29.99,
-    compare_price: 39.99,
-    category: "More Categories",
-    image_url: "/assets/p-lamp.webp",
-    images: ["/assets/p-lamp.webp"],
-    stock: 10,
-    is_active: true,
-    rating: 4.5,
-    reviews: 201,
-  },
-  "fb-8": {
-    id: "fb-8",
-    name: "Stainless Steel Bottle",
-    description: "Double-walled vacuum insulated water bottle keeping drinks cold or hot all day.",
-    price: 19.99,
-    compare_price: 29.99,
-    category: "Daily Essentials",
-    image_url: "/assets/p-bottle.webp",
-    images: ["/assets/p-bottle.webp"],
-    stock: 10,
-    is_active: true,
-    rating: 4.5,
-    reviews: 88,
-  },
-};
+import { getProduct } from "../lib/catalog.server";
+import { getPublicBootstrapFromMatches } from "../lib/bootstrap";
 
 export const Route = createFileRoute("/product/$id")({
   loader: async ({ params }) => {
-    if (params.id.startsWith("fb-")) {
-      return FALLBACK_PRODUCTS[params.id] || FALLBACK_PRODUCTS["fb-2"];
-    }
-
-    try {
-      const { data, error } = await insforge.database
-        .from("products")
-        .select(
-          "id,name,description,price,compare_price,category,image_url,images,badge,stock,is_active,sku",
-        )
-        .eq("id", params.id)
-        .maybeSingle();
-
-      if (error) {
-        throw new Error("Product lookup failed.");
-      }
-      return data ? (data as Product) : null;
-    } catch {
-      console.warn("Product details could not be loaded");
-      throw new Error("Product details could not be loaded. Please try again.");
-    }
+    const result = await getProduct({ data: { id: params.id } });
+    if (!result.success) throw new Error(result.error);
+    if (!result.product) throw notFound();
+    return result.product as Product;
   },
-  head: ({ loaderData }) => {
+  head: ({ loaderData, matches }) => {
     if (!loaderData) {
       return {
         meta: [
-          { title: "Product Not Found | Aronnoo Store" },
+          { title: "Product Not Found | Online Store" },
           { name: "robots", content: "noindex, nofollow" },
         ],
       };
     }
     const product = loaderData as Product;
+    const settings = getPublicBootstrapFromMatches(matches)?.settings;
+    const storeName = settings?.store_name || "Online Store";
+    const siteOrigin = settings?.site_origin || "";
     const desc = product.description
       ? product.description.substring(0, 160)
-      : `Buy ${product.name} at Aronnoo Store. Premium lifestyle products.`;
-    const canonicalUrl = `https://aronnoo.store/product/${encodeURIComponent(product.id)}`;
+      : `View ${product.name} in the ${storeName} catalog.`;
+    const relativeCanonical = `/product/${encodeURIComponent(product.id)}`;
+    const canonicalUrl = siteOrigin ? `${siteOrigin}${relativeCanonical}` : relativeCanonical;
     const image = getPrimaryImage(product);
     const ogImg = image.startsWith("http")
       ? image
-      : `https://aronnoo.store${image.startsWith("/") ? image : `/${image}`}`;
+      : siteOrigin
+        ? `${siteOrigin}${image.startsWith("/") ? image : `/${image}`}`
+        : "";
     const price = Number(product.price);
     const structuredData = JSON.stringify({
       "@context": "https://schema.org",
       "@type": "Product",
       name: product.name,
       description: desc,
-      image: getAllImages(product).map((productImage) =>
-        productImage.startsWith("http")
-          ? productImage
-          : `https://aronnoo.store${productImage.startsWith("/") ? productImage : `/${productImage}`}`,
-      ),
+      image: getAllImages(product)
+        .map((productImage) =>
+          productImage.startsWith("http")
+            ? productImage
+            : siteOrigin
+              ? `${siteOrigin}${productImage.startsWith("/") ? productImage : `/${productImage}`}`
+              : "",
+        )
+        .filter(Boolean),
       sku: product.sku || product.id,
       offers: {
         "@type": "Offer",
@@ -206,11 +83,11 @@ export const Route = createFileRoute("/product/$id")({
 
     return {
       meta: [
-        { title: `${product.name} - Aronnoo Store` },
+        { title: `${product.name} | ${storeName}` },
         { name: "description", content: desc },
         { property: "og:title", content: product.name },
         { property: "og:description", content: desc },
-        { property: "og:image", content: ogImg },
+        ...(ogImg ? [{ property: "og:image", content: ogImg }] : []),
         { property: "og:type", content: "product" },
         { property: "og:url", content: canonicalUrl },
         { name: "twitter:card", content: "summary_large_image" },
@@ -222,24 +99,10 @@ export const Route = createFileRoute("/product/$id")({
   component: ProductPage,
 });
 
-export function Stars({ rating }: { rating: number }) {
-  return (
-    <div className="flex gap-0.5 text-gold">
-      {[...Array(5)].map((_, i) => (
-        <Star
-          key={i}
-          className={`h-4 w-4 ${i < Math.floor(rating) ? "fill-current" : "fill-transparent"}`}
-        />
-      ))}
-    </div>
-  );
-}
-
 function ProductPage() {
-  const { id } = Route.useParams();
-  const loaderProduct = Route.useLoaderData();
-  const [product, setProduct] = useState<Product | null>(loaderProduct || null);
+  const product = Route.useLoaderData() as Product;
   const [quantity, setQuantity] = useState(1);
+  const [wishlistPending, setWishlistPending] = useState(false);
   const lastTrackedProductId = useRef<string | null>(null);
 
   const addItem = useCartStore((state) => state.addItem);
@@ -254,6 +117,7 @@ function ProductPage() {
         eventName: "ViewContent",
         payload: {
           content_ids: [product.id],
+          contents: [{ id: product.id, quantity: 1 }],
           content_name: product.name,
           content_category: product.category,
           content_type: "product",
@@ -264,29 +128,33 @@ function ProductPage() {
     }
   }, [product]);
 
-  if (!product) {
-    return <div className="min-h-screen bg-cream py-20 text-center">Product not found.</div>;
-  }
-
   const isWished = wishlistIds.includes(product.id);
   const allImages = getAllImages(product);
 
   const handleAddToCart = (buyNow = false) => {
-    addItem(product, quantity);
+    const result = addItem(product, quantity);
+    if (!result.success || result.acceptedDelta <= 0) {
+      toast.error(
+        result.reason === "stock_limit"
+          ? "The available stock is already in your cart."
+          : "This product cannot be added right now.",
+      );
+      return;
+    }
     void trackEvent({
       eventName: "AddToCart",
       payload: {
         content_ids: [product.id],
+        contents: [{ id: product.id, quantity: result.acceptedDelta }],
         content_name: product.name,
         content_type: "product",
-        value: Number(product.price) * quantity,
+        value: Number(product.price) * result.acceptedDelta,
         currency: "BDT",
-        quantity: quantity,
       },
     });
 
     toast.success("Added to cart", {
-      description: `${quantity}x ${product.name}`,
+      description: `${result.acceptedDelta} × ${product.name}`,
     });
 
     if (buyNow) {
@@ -294,18 +162,40 @@ function ProductPage() {
     }
   };
 
+  const handleWishlist = async () => {
+    if (wishlistPending) return;
+    setWishlistPending(true);
+    try {
+      const result = await toggleWishlist(product.id, user?.id);
+      if (!result.success) {
+        toast.error("Wishlist could not be updated.");
+      } else if (result.acceptedDelta < 0) {
+        toast.info("Removed from wishlist");
+      } else {
+        toast.success("Added to wishlist");
+      }
+    } catch {
+      toast.error("Wishlist could not be updated.");
+    } finally {
+      setWishlistPending(false);
+    }
+  };
+
   return (
     <div className="bg-cream min-h-screen pb-20">
       {/* Breadcrumb */}
       <div className="mx-auto flex max-w-7xl items-center gap-2 overflow-hidden px-4 py-4 text-sm text-mute sm:py-6 lg:px-8">
-        <Link to="/" className="inline-flex min-h-10 items-center hover:text-ink transition">
+        <Link
+          to="/"
+          className="inline-flex min-h-11 min-w-11 items-center justify-center px-1 transition hover:text-ink"
+        >
           Home
         </Link>
         <ChevronRight className="h-4 w-4" />
         <Link
           to="/shop"
           search={{ category: "All", q: "" }}
-          className="inline-flex min-h-10 items-center hover:text-ink transition"
+          className="inline-flex min-h-11 min-w-11 items-center justify-center px-1 transition hover:text-ink"
         >
           Shop
         </Link>
@@ -325,13 +215,6 @@ function ProductPage() {
             </h1>
 
             <div className="flex flex-wrap items-center gap-3 sm:gap-4 mb-6">
-              <div className="flex items-center gap-1.5">
-                <Stars rating={product.rating || 5} />
-                <span className="text-sm font-medium text-ink underline decoration-mute underline-offset-4">
-                  {product.reviews || 0} Reviews
-                </span>
-              </div>
-              <div className="h-4 w-px bg-border"></div>
               <div
                 className={`text-sm font-medium flex items-center gap-1.5 ${product.stock === 0 ? "text-red-600" : "text-green-700"}`}
               >
@@ -343,7 +226,7 @@ function ProductPage() {
                     className={`relative inline-flex rounded-full h-2 w-2 ${product.stock === 0 ? "bg-red-600" : "bg-green-600"}`}
                   ></span>
                 </span>
-                {product.stock === 0 ? "Out of Stock" : `In Stock (${product.stock || "10+"})`}
+                {Number(product.stock) <= 0 ? "Out of Stock" : `In stock (${product.stock})`}
               </div>
             </div>
 
@@ -359,14 +242,13 @@ function ProductPage() {
             </div>
 
             <p className="text-mute leading-relaxed mb-8">
-              {product.description ||
-                "No description provided for this product. But it is definitely a premium, curated lifestyle item."}
+              {product.description || "No description is available for this product."}
             </p>
 
             {/* Actions */}
             <div className="flex flex-col gap-4 mb-10 pb-10 border-b border-border">
               <div className="flex items-center gap-3 sm:gap-4">
-                <div className="flex items-center rounded-full border border-border bg-white h-12 w-28 sm:w-32">
+                <div className="flex h-12 w-32 items-center rounded-full border border-border bg-white">
                   <button
                     onClick={() => setQuantity(Math.max(1, quantity - 1))}
                     className="grid flex-1 place-items-center h-full text-mute transition hover:text-ink active:scale-95"
@@ -385,18 +267,19 @@ function ProductPage() {
                 </div>
 
                 <button
-                  onClick={() => {
-                    toggleWishlist(product.id, user?.id);
-                    if (isWished) {
-                      toast.info("Removed from wishlist");
-                    } else {
-                      toast.success("Added to wishlist");
-                    }
-                  }}
+                  onClick={handleWishlist}
+                  disabled={wishlistPending}
                   className={`grid h-12 w-12 shrink-0 place-items-center rounded-full border border-border bg-white transition hover:border-gold hover:text-gold shadow-sm active:scale-95 ${isWished ? "text-gold border-gold bg-gold/10" : "text-mute"}`}
                   aria-label={isWished ? "Remove from wishlist" : "Add to wishlist"}
                 >
-                  <Heart className={`h-5 w-5 ${isWished ? "fill-current" : ""}`} />
+                  {wishlistPending ? (
+                    <Loader2 aria-hidden="true" className="h-5 w-5 animate-spin" />
+                  ) : (
+                    <Heart
+                      aria-hidden="true"
+                      className={`h-5 w-5 ${isWished ? "fill-current" : ""}`}
+                    />
+                  )}
                 </button>
               </div>
 
@@ -427,26 +310,16 @@ function ProductPage() {
               </div>
             </div>
 
-            {/* Benefits */}
+            {/* Verified checkout facts */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-6">
               <div className="flex items-center gap-3">
                 <div className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-cream-dark text-cocoa">
                   <Truck className="h-5 w-5" />
                 </div>
                 <div className="text-sm font-medium text-ink leading-tight">
-                  Free
+                  Zone-based
                   <br />
-                  Shipping
-                </div>
-              </div>
-              <div className="flex items-center gap-3">
-                <div className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-cream-dark text-cocoa">
-                  <ArrowLeftRight className="h-5 w-5" />
-                </div>
-                <div className="text-sm font-medium text-ink leading-tight">
-                  Easy
-                  <br />
-                  Returns
+                  delivery
                 </div>
               </div>
               <div className="flex items-center gap-3">
@@ -454,9 +327,19 @@ function ProductPage() {
                   <ShieldCheck className="h-5 w-5" />
                 </div>
                 <div className="text-sm font-medium text-ink leading-tight">
-                  Secure
+                  Stock checked
                   <br />
-                  Payment
+                  at checkout
+                </div>
+              </div>
+              <div className="flex items-center gap-3">
+                <div className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-cream-dark text-cocoa">
+                  <ShieldCheck className="h-5 w-5" />
+                </div>
+                <div className="text-sm font-medium text-ink leading-tight">
+                  Cash on
+                  <br />
+                  delivery
                 </div>
               </div>
             </div>

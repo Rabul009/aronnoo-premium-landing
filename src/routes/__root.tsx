@@ -7,17 +7,45 @@ import {
   HeadContent,
   Scripts,
 } from "@tanstack/react-router";
-import { useEffect, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, type ReactNode } from "react";
 
 import appCss from "../styles.css?url";
-import { reportLovableError } from "../lib/lovable-error-reporting";
+import { clientLogger, installGlobalErrorReporting } from "../lib/logger";
 import { AuthProvider } from "../lib/auth";
 import { useCartStore } from "../store/cartStore";
 import { Header } from "../components/Header";
 import { Footer } from "../components/Footer";
-import { MetaPixel } from "../components/MetaPixel";
-import { CustomTracking } from "../components/CustomTracking";
-import { Toaster } from "sonner";
+import { TopProgressBar } from "../components/TopProgressBar";
+import { OfflineBanner } from "../components/OfflineBanner";
+import { MaintenanceGate } from "../components/MaintenanceGate";
+import { ConsentProvider, useMarketingConsent } from "../lib/consent";
+import { getPublicBootstrap } from "../lib/bootstrap.server";
+import type { PublicStoreSettings } from "../lib/settings.server";
+
+const MetaPixel = lazy(() =>
+  import("../components/MetaPixel").then((module) => ({ default: module.MetaPixel })),
+);
+const CustomTracking = lazy(() =>
+  import("../components/CustomTracking").then((module) => ({ default: module.CustomTracking })),
+);
+const Toaster = lazy(() => import("sonner").then((module) => ({ default: module.Toaster })));
+const WebVitalsReporter = lazy(() =>
+  import("../components/WebVitalsReporter").then((module) => ({
+    default: module.WebVitalsReporter,
+  })),
+);
+
+function MarketingTracking({ settings }: { settings: PublicStoreSettings }) {
+  const { choice } = useMarketingConsent();
+  if (choice !== "granted") return null;
+
+  return (
+    <Suspense fallback={null}>
+      <MetaPixel settings={settings} />
+      <CustomTracking settings={settings} />
+    </Suspense>
+  );
+}
 
 function NotFoundComponent() {
   return (
@@ -42,10 +70,11 @@ function NotFoundComponent() {
 }
 
 function ErrorComponent({ error, reset }: { error: Error; reset: () => void }) {
-  console.error("Application route failed");
   const router = useRouter();
   useEffect(() => {
-    reportLovableError(error, { boundary: "tanstack_root_error_component" });
+    clientLogger.error("route.error_boundary", error, {
+      boundary: "tanstack_root_error_component",
+    });
   }, [error]);
 
   return (
@@ -63,13 +92,13 @@ function ErrorComponent({ error, reset }: { error: Error; reset: () => void }) {
               router.invalidate();
               reset();
             }}
-            className="inline-flex items-center justify-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
+            className="inline-flex min-h-11 items-center justify-center rounded-xl bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
           >
             Try again
           </button>
           <a
             href="/"
-            className="inline-flex items-center justify-center rounded-md border border-input bg-background px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-accent"
+            className="inline-flex min-h-11 items-center justify-center rounded-xl border border-input bg-background px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-accent"
           >
             Go home
           </a>
@@ -80,40 +109,52 @@ function ErrorComponent({ error, reset }: { error: Error; reset: () => void }) {
 }
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
-  head: () => ({
-    meta: [
-      { charSet: "utf-8" },
-      { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "Aronnoo Store — Premium Lifestyle Products, All in One Place" },
-      {
-        name: "description",
-        content:
-          "Aronnoo Store offers curated premium lifestyle products — fashion, beauty, home, tech, and daily essentials. Handpicked for quality, designed for you.",
-      },
-      { property: "og:title", content: "Aronnoo Store — Premium Lifestyle Products" },
-      {
-        property: "og:description",
-        content:
-          "Discover a world of lifestyle products—from fashion & beauty to home, tech, and daily essentials.",
-      },
-      { property: "og:type", content: "website" },
-      { name: "twitter:card", content: "summary_large_image" },
-    ],
-    links: [
-      { rel: "stylesheet", href: appCss },
-      { rel: "icon", href: "/favicon.ico", sizes: "32x32" },
-      { rel: "icon", href: "/favicon-32x32.png", type: "image/png", sizes: "32x32" },
-      { rel: "icon", href: "/favicon-16x16.png", type: "image/png", sizes: "16x16" },
-      { rel: "apple-touch-icon", href: "/apple-touch-icon.png", sizes: "180x180" },
-      { rel: "manifest", href: "/site.webmanifest" },
-      { rel: "preconnect", href: "https://fonts.googleapis.com" },
-      { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
-      {
-        rel: "stylesheet",
-        href: "https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap",
-      },
-    ],
-  }),
+  loader: () => getPublicBootstrap(),
+  head: ({ loaderData }) => {
+    const storeName = loaderData?.settings.store_name?.trim() || "Online Store";
+    const origin = loaderData?.settings.site_origin || "";
+    const title = `${storeName} | Online Store`;
+    const description = `Browse ${storeName}'s live product catalog and place cash-on-delivery orders in BDT.`;
+    return {
+      meta: [
+        { charSet: "utf-8" },
+        { name: "viewport", content: "width=device-width, initial-scale=1" },
+        { title },
+        { name: "description", content: description },
+        { property: "og:title", content: title },
+        { property: "og:description", content: description },
+        { property: "og:type", content: "website" },
+        ...(origin ? [{ property: "og:url", content: `${origin}/` }] : []),
+        ...(origin
+          ? [{ property: "og:image", content: `${origin}/assets/hero-bg-custom.webp` }]
+          : []),
+        { name: "twitter:card", content: "summary_large_image" },
+      ],
+      links: [
+        { rel: "stylesheet", href: appCss },
+        { rel: "icon", href: "/favicon.ico", sizes: "32x32" },
+        { rel: "icon", href: "/favicon-32x32.png", type: "image/png", sizes: "32x32" },
+        { rel: "icon", href: "/favicon-16x16.png", type: "image/png", sizes: "16x16" },
+        { rel: "apple-touch-icon", href: "/apple-touch-icon.png", sizes: "180x180" },
+        { rel: "manifest", href: "/site.webmanifest" },
+        {
+          rel: "preload",
+          href: "/fonts/inter-latin.woff2",
+          as: "font",
+          type: "font/woff2",
+          crossOrigin: "anonymous",
+        },
+        {
+          rel: "preload",
+          href: "/fonts/cormorant-garamond-latin.woff2",
+          as: "font",
+          type: "font/woff2",
+          crossOrigin: "anonymous",
+        },
+        ...(origin ? [{ rel: "canonical", href: `${origin}/` }] : []),
+      ],
+    };
+  },
   shellComponent: RootShell,
   component: RootComponent,
   notFoundComponent: NotFoundComponent,
@@ -136,6 +177,8 @@ function RootShell({ children }: { children: ReactNode }) {
 
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
+  const bootstrap = Route.useLoaderData();
+  const publicSettings = bootstrap.settings;
   const router = useRouter();
   const isAdminRoute = router.state.location.pathname.startsWith("/admin");
 
@@ -143,36 +186,47 @@ function RootComponent() {
     void useCartStore.persist.rehydrate();
   }, []);
 
+  useEffect(() => installGlobalErrorReporting(), []);
+
   return (
     <QueryClientProvider client={queryClient}>
-      <AuthProvider>
-        <div className="flex min-h-screen flex-col bg-cream">
-          {!isAdminRoute && <Header />}
-          <main className="flex-1">
-            {/* Meta Pixel Native Support (Legacy settings) */}
-            {!isAdminRoute && <MetaPixel />}
-
-            {/* Global Custom Scripts Injection */}
-            {!isAdminRoute && <CustomTracking />}
-
-            {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
-            <Outlet />
-          </main>
-          {!isAdminRoute && <Footer />}
-        </div>
-        <Toaster
-          position="bottom-right"
-          richColors
-          toastOptions={{
-            style: {
-              background: "var(--color-cream)",
-              color: "var(--color-ink)",
-              border: "1px solid var(--color-border)",
-            },
-            className: "font-sans",
-          }}
-        />
-      </AuthProvider>
+      <ConsentProvider initialChoice={bootstrap.consent}>
+        <AuthProvider initialUser={bootstrap.sessionUser}>
+          <div className="flex min-h-screen flex-col bg-cream">
+            <OfflineBanner />
+            <TopProgressBar />
+            {isAdminRoute ? (
+              <Outlet />
+            ) : (
+              <>
+                <Header />
+                <main className="flex-1">
+                  <MarketingTracking settings={publicSettings} />
+                  <MaintenanceGate settings={publicSettings}>
+                    <Outlet />
+                  </MaintenanceGate>
+                </main>
+                <Footer settings={publicSettings} />
+              </>
+            )}
+          </div>
+          <Suspense fallback={null}>
+            <WebVitalsReporter />
+            <Toaster
+              position="bottom-right"
+              richColors
+              toastOptions={{
+                style: {
+                  background: "var(--color-cream)",
+                  color: "var(--color-ink)",
+                  border: "1px solid var(--color-border)",
+                },
+                className: "font-sans",
+              }}
+            />
+          </Suspense>
+        </AuthProvider>
+      </ConsentProvider>
     </QueryClientProvider>
   );
 }

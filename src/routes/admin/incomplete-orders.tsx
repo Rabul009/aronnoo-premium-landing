@@ -1,6 +1,8 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { getClientAccessToken, insforge } from "../../lib/insforge";
+import { useQueryClient, useQuery, useMutation, keepPreviousData } from "@tanstack/react-query";
+import { clientLogger } from "../../lib/logger";
+import { parseAdminRows } from "../../lib/admin-data.server";
 import { recoverIncompleteOrder } from "../../lib/order.server";
 import {
   Loader2,
@@ -18,8 +20,34 @@ import {
 import { Pagination } from "../../components/ui/pagination";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { toast } from "sonner";
+import { useDebouncedValue } from "../../hooks/useDebouncedValue";
+import {
+  adminIncompleteOrdersQueryOptions,
+  adminResourceQueryOptions,
+} from "../../lib/adminQueryOptions";
 
 export const Route = createFileRoute("/admin/incomplete-orders")({
+  head: () => ({ meta: [{ title: "Incomplete Orders | Store Admin" }] }),
+  validateSearch: (search: Record<string, unknown>) => ({
+    q: typeof search.q === "string" ? search.q : "",
+    status: typeof search.status === "string" ? search.status : "",
+    page: Math.max(1, Math.floor(Number(search.page) || 1)),
+  }),
+  loaderDeps: ({ search }) => search,
+  loader: ({ context, deps }) =>
+    Promise.all([
+      context.queryClient.ensureQueryData(
+        adminIncompleteOrdersQueryOptions({
+          q: deps.q,
+          status: deps.status,
+          page: deps.page,
+          pageSize: 15,
+        })
+      ),
+      context.queryClient.ensureQueryData(
+        adminResourceQueryOptions("deliveryZones", { pageSize: 50 }),
+      ),
+    ]),
   component: AdminIncompleteOrders,
 });
 
@@ -50,15 +78,21 @@ function parseSavedAddress(value?: string | null) {
 }
 
 // ── PERFORMANCE: Global cache for admin incomplete orders ──
-let _cachedAdminIncompleteOrders: IncompleteOrder[] | null = null;
-
 function AdminIncompleteOrders() {
-  const [carts, setCarts] = useState<IncompleteOrder[]>(_cachedAdminIncompleteOrders || []);
-  const [loading, setLoading] = useState(!_cachedAdminIncompleteOrders);
-  const [search, setSearch] = useState("");
-  const [recoveringId, setRecoveringId] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+  const search = Route.useSearch();
+  const navigate = useNavigate({ from: Route.fullPath });
+
+  const [searchDraft, setSearchDraft] = useState(search.q);
+  const debouncedSearch = useDebouncedValue(searchDraft, 300);
+
+  useEffect(() => {
+    if (debouncedSearch !== search.q) {
+      navigate({ search: (prev) => ({ ...prev, q: debouncedSearch, page: 1 }) });
+    }
+  }, [debouncedSearch, navigate, search.q]);
+
   const [recoveryCart, setRecoveryCart] = useState<IncompleteOrder | null>(null);
-  const [deliveryZones, setDeliveryZones] = useState<DeliveryZone[]>([]);
   const [recoveryForm, setRecoveryForm] = useState({
     fullName: "",
     phone: "",
@@ -67,62 +101,38 @@ function AdminIncompleteOrders() {
     deliveryZoneId: "",
   });
 
-  // Pagination
-  const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 15;
 
-  useEffect(() => {
-    fetchCarts();
-    void fetchDeliveryZones();
+  const { data: zonesResult } = useQuery({
+    ...adminResourceQueryOptions("deliveryZones", { pageSize: 50 }),
+  });
 
-    const interval = setInterval(() => {
-      if (!document.hidden) {
-        fetchCarts(true);
-      }
-    }, 30000);
+  const deliveryZones: DeliveryZone[] = zonesResult?.success
+    ? parseAdminRows<{ id: string; zone_name: string; charge: number | string; is_active: boolean }>(
+        zonesResult.rowsJson
+      )
+        .filter((zone) => zone.is_active === true)
+        .sort((left, right) => Number(left.charge) - Number(right.charge))
+        .map((zone) => ({
+          id: String(zone.id),
+          name: String(zone.zone_name),
+          charge: zone.charge,
+        }))
+    : [];
 
-    return () => clearInterval(interval);
-  }, []);
+  const { data: result, isLoading, isError, error, isPlaceholderData, refetch } = useQuery({
+    ...adminIncompleteOrdersQueryOptions({
+      q: search.q,
+      status: search.status,
+      page: search.page,
+      pageSize: itemsPerPage,
+    }),
+    placeholderData: keepPreviousData,
+  });
 
-  async function fetchDeliveryZones() {
-    const { data, error } = await insforge.database
-      .from("delivery_zones")
-      .select("id,zone_name,charge")
-      .eq("is_active", true)
-      .order("charge", { ascending: true });
-    if (error) {
-      toast.error("Delivery zones could not be loaded.");
-      return;
-    }
-    setDeliveryZones(
-      (data || []).map((zone) => ({
-        id: String(zone.id),
-        name: String(zone.zone_name),
-        charge: zone.charge,
-      })) as DeliveryZone[],
-    );
-  }
-
-  async function fetchCarts(isBackground = false) {
-    if (!isBackground && !_cachedAdminIncompleteOrders) setLoading(true);
-    try {
-      const { data, error } = await insforge.database
-        .from("incomplete_orders")
-        .select(
-          "id,user_id,items,cart_total,status,recovered_order_id,customer_name,customer_email,customer_phone,shipping_address,delivery_zone_id,created_at",
-        )
-        .order("created_at", { ascending: false });
-      if (error) throw error;
-      if (data) {
-        _cachedAdminIncompleteOrders = data as IncompleteOrder[];
-        setCarts(data as IncompleteOrder[]);
-      }
-    } catch (err) {
-      console.error("Failed to fetch incomplete orders");
-    } finally {
-      if (!isBackground) setLoading(false);
-    }
-  }
+  const carts = result?.success ? (result.items as IncompleteOrder[]) : [];
+  const totalItems = result?.success ? result.total : 0;
+  const totalPages = result?.success ? result.totalPages : 1;
 
   function openRecovery(cart: IncompleteOrder) {
     const defaultZoneId =
@@ -139,64 +149,65 @@ function AdminIncompleteOrders() {
     setRecoveryCart(cart);
   }
 
-  async function recoverCart(event: React.FormEvent) {
-    event.preventDefault();
-    if (!recoveryCart) return;
-    setRecoveringId(recoveryCart.id);
-    try {
-      const result = await recoverIncompleteOrder({
-        data: {
-          authToken: getClientAccessToken(),
-          incompleteOrderId: recoveryCart.id,
-          shippingAddress: {
-            fullName: recoveryForm.fullName,
-            phone: recoveryForm.phone,
-            address: recoveryForm.address,
-            orderNote: recoveryForm.orderNote,
-          },
-          deliveryZoneId: recoveryForm.deliveryZoneId,
-        },
-      });
-      if (!result.success) throw new Error(result.error || "Order recovery failed.");
+  const recoverMutation = useMutation({
+    mutationFn: (data: any) => recoverIncompleteOrder({ data }),
+    onSuccess: (res) => {
+      if (!res.success) throw new Error(res.error || "Order recovery failed.");
       toast.success(
-        result.duplicate
+        res.duplicate
           ? "This checkout had already been recovered."
-          : `Order #${result.order.id.slice(0, 8)} created successfully.`,
+          : `Order #${res.order.id.slice(0, 8)} created successfully.`,
       );
       setRecoveryCart(null);
-      await fetchCarts();
-    } catch (error) {
-      console.error("Incomplete-order recovery failed");
-      toast.error(error instanceof Error ? error.message : "Failed to recover cart.");
-    } finally {
-      setRecoveringId(null);
-    }
+      queryClient.invalidateQueries({ queryKey: ["admin", "incomplete-orders"] });
+    },
+    onError: (err) => {
+      clientLogger.error("admin.incomplete_recovery_failed");
+      toast.error(err instanceof Error ? err.message : "Failed to recover cart.");
+    },
+  });
+
+  async function recoverCart(event: React.FormEvent) {
+    event.preventDefault();
+    if (!recoveryCart || recoverMutation.isPending) return;
+    recoverMutation.mutate({
+      incompleteOrderId: recoveryCart.id,
+      shippingAddress: {
+        fullName: recoveryForm.fullName,
+        phone: recoveryForm.phone,
+        address: recoveryForm.address,
+        orderNote: recoveryForm.orderNote,
+      },
+      deliveryZoneId: recoveryForm.deliveryZoneId,
+    });
   }
 
-  const filteredCarts = carts.filter(
-    (c) =>
-      (c.customer_name && c.customer_name.toLowerCase().includes(search.toLowerCase())) ||
-      (c.customer_email && c.customer_email.toLowerCase().includes(search.toLowerCase())) ||
-      (c.customer_phone && c.customer_phone.includes(search)),
-  );
+  const paginatedCarts = carts;
 
-  // Pagination logic
-  const totalPages = Math.ceil(filteredCarts.length / itemsPerPage);
-  const paginatedCarts = filteredCarts.slice(
-    (currentPage - 1) * itemsPerPage,
-    currentPage * itemsPerPage,
-  );
-
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [search]);
-
-  if (loading) {
+  if (isLoading) {
     return (
-      <div className="flex h-[80vh] items-center justify-center">
-        <div className="flex flex-col items-center gap-4">
-          <Loader2 className="h-10 w-10 animate-spin text-gold" />
-          <p className="text-sm font-medium text-mute animate-pulse">Loading abandoned carts...</p>
+      <div className="max-w-7xl mx-auto">
+        <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-6 mb-8">
+          <div>
+            <div className="h-9 w-48 bg-slate-200 rounded-lg animate-pulse mb-2"></div>
+            <div className="h-5 w-64 bg-slate-100 rounded-lg animate-pulse"></div>
+          </div>
+        </div>
+        <div className="bg-white rounded-3xl shadow-sm border border-border/50 overflow-hidden mb-8">
+          <div className="p-4 sm:p-6 border-b border-border/50 bg-slate-50/50">
+            <div className="h-11 w-full max-w-md bg-slate-200 rounded-xl animate-pulse"></div>
+          </div>
+          <div className="divide-y divide-border/50">
+            {Array.from({ length: 5 }).map((_, i) => (
+              <div key={i} className="p-4 sm:p-6 flex items-center justify-between gap-4">
+                <div className="space-y-2 flex-1">
+                  <div className="h-5 w-1/4 bg-slate-200 rounded-lg animate-pulse"></div>
+                  <div className="h-4 w-1/3 bg-slate-100 rounded-lg animate-pulse"></div>
+                </div>
+                <div className="h-11 w-32 bg-slate-200 rounded-lg animate-pulse"></div>
+              </div>
+            ))}
+          </div>
         </div>
       </div>
     );
@@ -222,8 +233,8 @@ function AdminIncompleteOrders() {
             <input
               type="text"
               placeholder="Search by name, email, or phone..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              value={searchDraft}
+              onChange={(e) => setSearchDraft(e.target.value)}
               className="min-h-11 w-full pl-10 pr-4 bg-white border border-border rounded-xl text-sm focus:outline-none focus:border-gold focus:ring-4 focus:ring-gold/10 transition-all shadow-sm max-w-md"
             />
           </div>
@@ -279,10 +290,10 @@ function AdminIncompleteOrders() {
                 {cart.status === "incomplete" ? (
                   <button
                     onClick={() => openRecovery(cart)}
-                    disabled={recoveringId === cart.id}
+                    disabled={recoverMutation.isPending}
                     className="w-full min-h-11 flex items-center justify-center gap-2 bg-gold/10 text-cocoa-deep px-4 rounded-xl text-sm font-semibold hover:bg-gold transition-colors disabled:opacity-50"
                   >
-                    {recoveringId === cart.id ? (
+                    {recoverMutation.isPending && recoveryCart?.id === cart.id ? (
                       <Loader2 className="h-4 w-4 animate-spin" />
                     ) : (
                       <RefreshCw className="h-4 w-4" />
@@ -362,10 +373,10 @@ function AdminIncompleteOrders() {
                     {cart.status === "incomplete" ? (
                       <button
                         onClick={() => openRecovery(cart)}
-                        disabled={recoveringId === cart.id}
+                        disabled={recoverMutation.isPending}
                         className="flex min-h-11 items-center gap-2 bg-gold/10 text-cocoa-deep px-4 rounded-xl text-xs font-semibold hover:bg-gold transition-colors disabled:opacity-50 border border-transparent hover:border-gold/20"
                       >
-                        {recoveringId === cart.id ? (
+                        {recoverMutation.isPending && recoveryCart?.id === cart.id ? (
                           <Loader2 className="h-4 w-4 animate-spin" />
                         ) : (
                           <RefreshCw className="h-4 w-4" />
@@ -386,19 +397,33 @@ function AdminIncompleteOrders() {
         </div>
 
         {/* Empty State */}
-        {filteredCarts.length === 0 ? (
+        {isError || (result && !result.success) ? (
+          <EmptyState
+            icon={ShoppingCart}
+            title="Incomplete orders could not be loaded"
+            description={error?.message || (result && !result.success ? result.error : "Unknown error")}
+            action={
+              <button
+                onClick={() => void refetch()}
+                className="inline-flex min-h-11 items-center font-medium text-gold hover:text-cocoa"
+              >
+                Try again
+              </button>
+            }
+          />
+        ) : carts.length === 0 ? (
           <EmptyState
             icon={ShoppingCart}
             title="No incomplete orders found"
             description={
-              search
+              searchDraft
                 ? "We couldn't find any carts matching your search."
                 : "Great news! You don't have any abandoned checkouts to recover right now."
             }
             action={
-              search && (
+              searchDraft && (
                 <button
-                  onClick={() => setSearch("")}
+                  onClick={() => setSearchDraft("")}
                   className="text-gold font-medium hover:text-cocoa transition-colors"
                 >
                   Clear search
@@ -407,13 +432,15 @@ function AdminIncompleteOrders() {
             }
           />
         ) : (
-          <Pagination
-            currentPage={currentPage}
-            totalPages={totalPages}
-            totalItems={filteredCarts.length}
-            itemsPerPage={itemsPerPage}
-            onPageChange={setCurrentPage}
-          />
+          <div className={isPlaceholderData ? "opacity-50 pointer-events-none" : ""}>
+            <Pagination
+              currentPage={search.page}
+              totalPages={totalPages}
+              totalItems={totalItems}
+              itemsPerPage={itemsPerPage}
+              onPageChange={(p) => navigate({ search: (prev) => ({ ...prev, page: p }) })}
+            />
+          </div>
         )}
       </div>
 
@@ -422,7 +449,7 @@ function AdminIncompleteOrders() {
           className="fixed inset-0 z-[100] flex items-end justify-center bg-black/50 p-0 backdrop-blur-sm sm:items-center sm:p-4"
           role="presentation"
           onMouseDown={(event) => {
-            if (event.currentTarget === event.target && !recoveringId) setRecoveryCart(null);
+            if (event.currentTarget === event.target && !recoverMutation.isPending) setRecoveryCart(null);
           }}
         >
           <div
@@ -446,7 +473,7 @@ function AdminIncompleteOrders() {
               <button
                 type="button"
                 onClick={() => setRecoveryCart(null)}
-                disabled={Boolean(recoveringId)}
+                disabled={recoverMutation.isPending}
                 className="grid h-11 w-11 place-items-center rounded-full text-mute hover:bg-slate-100 hover:text-ink disabled:opacity-50"
                 aria-label="Close recovery dialog"
               >
@@ -539,17 +566,17 @@ function AdminIncompleteOrders() {
                 <button
                   type="button"
                   onClick={() => setRecoveryCart(null)}
-                  disabled={Boolean(recoveringId)}
+                  disabled={recoverMutation.isPending}
                   className="min-h-11 rounded-xl border border-border px-5 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  disabled={Boolean(recoveringId) || !recoveryForm.deliveryZoneId}
+                  disabled={recoverMutation.isPending || !recoveryForm.deliveryZoneId}
                   className="flex min-h-11 items-center justify-center gap-2 rounded-xl bg-cocoa-deep px-5 font-semibold text-white hover:bg-cocoa disabled:opacity-50"
                 >
-                  {recoveringId ? (
+                  {recoverMutation.isPending ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
                   ) : (
                     <RefreshCw className="h-4 w-4" />

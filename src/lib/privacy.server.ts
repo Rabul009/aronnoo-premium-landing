@@ -1,22 +1,25 @@
 import { createServerFn } from "@tanstack/react-start";
-import { getDatabaseUrl } from "./env.server";
+import { z } from "zod";
+import { databasePool } from "./database.server";
+import { logServerError, optionalAuthTokenSchema, parseServerInput } from "./validation.server";
 import {
   assertTrustedRequestOrigin,
   checkRateLimit,
   getRequestIdentity,
   getRequestUser,
-  logServerError,
 } from "./security.server";
 
 async function createPgClient() {
-  const pg = (await import("pg")).default;
-  const client = new pg.Client({ connectionString: await getDatabaseUrl() });
-  await client.connect();
-  return client;
+  return databasePool.connect();
 }
 
 export const deleteMyAppData = createServerFn({ method: "POST" })
-  .validator((d: { authToken?: string; confirmation: string }) => d)
+  .validator((data: unknown) =>
+    parseServerInput(
+      z.object({ authToken: optionalAuthTokenSchema, confirmation: z.literal("DELETE") }).strict(),
+      data,
+    ),
+  )
   .handler(async ({ data }) => {
     let client: Awaited<ReturnType<typeof createPgClient>> | null = null;
     try {
@@ -26,7 +29,7 @@ export const deleteMyAppData = createServerFn({ method: "POST" })
       if (data.confirmation !== "DELETE") {
         return { success: false as const, error: "Confirmation text did not match." };
       }
-      await checkRateLimit(getRequestIdentity("delete-my-data", data.authToken), 3, 60 * 60 * 1000);
+      await checkRateLimit(getRequestIdentity("delete-my-data", user.id), 3, 60 * 60 * 1000);
 
       client = await createPgClient();
       await client.query("BEGIN");
@@ -53,6 +56,6 @@ export const deleteMyAppData = createServerFn({ method: "POST" })
       logServerError("Data deletion failed", error);
       return { success: false as const, error: "Your data could not be deleted right now." };
     } finally {
-      if (client) await client.end();
+      client?.release();
     }
   });

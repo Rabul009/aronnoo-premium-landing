@@ -36,7 +36,12 @@ export const useCartStore = create<CartState>()(
       addItem: (product, quantity = 1) => {
         const current = get().items.find((item) => item.product.id === product.id)?.quantity ?? 0;
         if (!Number.isInteger(quantity) || quantity < 1) {
-          return { success: false, acceptedDelta: 0, quantity: current, reason: "invalid_quantity" };
+          return {
+            success: false,
+            acceptedDelta: 0,
+            quantity: current,
+            reason: "invalid_quantity",
+          };
         }
         if (product.is_active === false) {
           return { success: false, acceptedDelta: 0, quantity: current, reason: "inactive" };

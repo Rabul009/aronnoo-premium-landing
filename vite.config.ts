@@ -1,44 +1,105 @@
-// @lovable.dev/vite-tanstack-config already includes the following — do NOT add them manually
-// or the app will break with duplicate plugins:
-//   - tanstackStart, viteReact, tailwindcss, tsConfigPaths, nitro (build-only using cloudflare as a default target),
-//     componentTagger (dev-only), VITE_* env injection, @ path alias, React/TanStack dedupe,
-//     error logger plugins, and sandbox detection (port/host/strictPort).
-// You can pass additional config via defineConfig({ vite: { ... }, etc... }) if needed.
-import { defineConfig } from "@lovable.dev/vite-tanstack-config";
+import { fileURLToPath, URL } from "node:url";
+import tailwindcss from "@tailwindcss/vite";
+import { tanstackStart } from "@tanstack/react-start/plugin/vite";
+import viteReact from "@vitejs/plugin-react";
+import { nitro } from "nitro/vite";
+import { defineConfig } from "vite";
 import { ViteImageOptimizer } from "vite-plugin-image-optimizer";
-import viteCompression from "vite-plugin-compression";
+
+const webCryptoShim = fileURLToPath(new URL("./src/lib/webcrypto-shim.ts", import.meta.url));
+const clientChunkGroups = [
+  {
+    name: "react-core",
+    test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+    priority: 30,
+  },
+  {
+    name: "tanstack-core",
+    test: /@tanstack/,
+    priority: 20,
+  },
+  {
+    name: "state-feedback",
+    test: /node_modules[\\/](zustand|sonner|use-sync-external-store)[\\/]/,
+    priority: 10,
+  },
+];
 
 export default defineConfig({
-  tanstackStart: {
-    // Redirect TanStack Start's bundled server entry to src/server.ts (our SSR error wrapper).
-    // nitro/vite builds from this
-    server: { entry: "server" },
+  resolve: {
+    tsconfigPaths: true,
+    alias: {
+      // The SDK's fallback dynamic import is unnecessary in browsers with Web Crypto.
+      crypto: webCryptoShim,
+    },
   },
-  vite: {
-    plugins: [
-      ViteImageOptimizer({
-        png: { quality: 80 },
-        jpeg: { quality: 80 },
-        jpg: { quality: 80 },
-        webp: { quality: 80 },
-        avif: { quality: 80 },
-      }),
-      viteCompression({
-        algorithm: "gzip",
-        ext: ".gz",
-      }),
-      viteCompression({
-        algorithm: "brotliCompress",
-        ext: ".br",
-      }),
-    ],
-    build: {
-      minify: "terser",
-      terserOptions: {
-        compress: {
-          drop_console: true,
-          drop_debugger: true,
-        },
+  server: {
+    host: "127.0.0.1",
+    port: 8083,
+  },
+  plugins: [
+    {
+      name: "insforge-browser-webcrypto",
+      enforce: "pre",
+      resolveId(source, importer) {
+        if (
+          (source === "crypto" || source === "node:crypto") &&
+          importer?.includes("@insforge/sdk")
+        ) {
+          return webCryptoShim;
+        }
+      },
+    },
+    {
+      name: "client-chunk-groups",
+      configEnvironment(name) {
+        if (name !== "client") return;
+        return {
+          build: {
+            rolldownOptions: {
+              output: {
+                codeSplitting: { groups: clientChunkGroups },
+              },
+            },
+          },
+        };
+      },
+    },
+    tailwindcss(),
+    tanstackStart({
+      server: { entry: "server" },
+      importProtection: {
+        behavior: "error",
+        client: { files: ["**/server/**"], specifiers: ["server-only"] },
+      },
+    }),
+    nitro({
+      defaultPreset: "cloudflare-module",
+      // Nitro's worker preset currently passes `inlineDynamicImports: false`
+      // together with Rolldown code splitting, which emits a conflicting-option
+      // warning. A single worker bundle avoids the conflict; client routes remain split.
+      rolldownConfig: {
+        checks: { pluginTimings: false },
+        output: { inlineDynamicImports: true },
+      },
+    }),
+    viteReact(),
+    ViteImageOptimizer({
+      png: { quality: 80 },
+      jpeg: { quality: 80 },
+      jpg: { quality: 80 },
+      webp: { quality: 80 },
+      avif: { quality: 80 },
+    }),
+  ],
+  build: {
+    rolldownOptions: { checks: { pluginTimings: false } },
+    cssMinify: "lightningcss",
+    minify: "terser",
+    terserOptions: {
+      compress: {
+        pure_funcs: ["console.log", "console.info"],
+        drop_debugger: true,
       },
     },
   },

@@ -1,6 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { insforge } from "../../lib/insforge";
+import { useQueryClient } from "@tanstack/react-query";
+import { adminCustomersQueryOptions } from "../../lib/adminQueryOptions";
+import { clientLogger } from "../../lib/logger";
+import { useDebouncedValue } from "../../hooks/useDebouncedValue";
 import {
   Loader2,
   Users as UsersIcon,
@@ -13,16 +16,10 @@ import { Pagination } from "../../components/ui/pagination";
 import { EmptyState } from "../../components/ui/EmptyState";
 
 export const Route = createFileRoute("/admin/customers")({
+  head: () => ({ meta: [{ title: "Customers | Store Admin" }] }),
+  loader: ({ context }) => context.queryClient.ensureQueryData(adminCustomersQueryOptions()),
   component: AdminCustomers,
 });
-
-type CustomerOrder = {
-  id: string;
-  user_id?: string | null;
-  shipping_address?: string | null;
-  total_amount: number | string;
-  created_at: string;
-};
 
 type Customer = {
   user_id: string;
@@ -34,103 +31,69 @@ type Customer = {
 };
 
 // ── PERFORMANCE: Global cache for admin customers ──
-let _cachedAdminCustomersList: Customer[] | null = null;
-
 function AdminCustomers() {
-  const [customers, setCustomers] = useState<Customer[]>(_cachedAdminCustomersList || []);
-  const [loading, setLoading] = useState(!_cachedAdminCustomersList);
+  const queryClient = useQueryClient();
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
 
   // Pagination
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 15;
-
-  useEffect(() => {
-    fetchCustomers();
-
-    const interval = setInterval(() => {
-      if (!document.hidden) {
-        fetchCustomers(true);
-      }
-    }, 30000);
-
-    return () => clearInterval(interval);
-  }, []);
+  const [totalItems, setTotalItems] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
 
   async function fetchCustomers(isBackground = false) {
-    if (!isBackground && !_cachedAdminCustomersList) setLoading(true);
-
-    // In a real app we'd fetch from auth.users or a custom `users` profile table.
-    // Since InsForge currently only allows fetching auth users with admin SDK,
-    // we will derive "customers" from unique user_ids in the `orders` table to show CRM data.
-
-    const { data: allOrders, error } = await insforge.database
-      .from("orders")
-      .select("id,user_id,shipping_address,total_amount,created_at");
-
-    if (!error && allOrders) {
-      const crmData = new Map<string, Customer>();
-
-      for (const order of allOrders as CustomerOrder[]) {
-        let uid = order.user_id;
-        if (!uid) {
-          uid = `Guest-${order.shipping_address?.split(",")[0] || order.id.substring(0, 8)}`;
-        }
-
-        const namePart = order.shipping_address
-          ? order.shipping_address.split("\n")[0]?.trim()
-          : "";
-        const customerName = namePart && !/^\d+/.test(namePart) ? namePart : "";
-
-        if (!crmData.has(uid)) {
-          crmData.set(uid, {
-            user_id: uid,
-            name: customerName,
-            totalOrders: 0,
-            ltv: 0,
-            lastOrder: order.created_at,
-            isGuest: !order.user_id,
-          });
-        } else {
-          const cust = crmData.get(uid);
-          if (cust && !cust.name && customerName) {
-            cust.name = customerName;
-          }
-        }
-
-        const cust = crmData.get(uid);
-        if (!cust) continue;
-
-        cust.totalOrders += 1;
-        cust.ltv += Number(order.total_amount);
-        if (new Date(order.created_at) > new Date(cust.lastOrder)) {
-          cust.lastOrder = order.created_at;
-        }
+    if (!isBackground) setLoading(true);
+    setLoadError("");
+    try {
+      const options = adminCustomersQueryOptions({
+        q: debouncedSearch,
+        page: currentPage,
+        pageSize: itemsPerPage,
+      });
+      if (isBackground) {
+        await queryClient.invalidateQueries({
+          queryKey: ["admin", "customers"],
+          refetchType: "none",
+        });
       }
-
-      const finalCustomers = Array.from(crmData.values()).sort((a, b) => b.ltv - a.ltv);
-      _cachedAdminCustomersList = finalCustomers;
-      setCustomers(finalCustomers);
+      const result = await queryClient.fetchQuery(options);
+      if (!result.success) throw new Error(result.error);
+      setCustomers(
+        result.items.map((row) => ({
+          user_id: String(row.user_id),
+          name: row.name ? String(row.name) : "",
+          totalOrders: Number(row.total_orders),
+          ltv: Number(row.ltv),
+          lastOrder: String(row.last_order),
+          isGuest: Boolean(row.is_guest),
+        })),
+      );
+      setTotalItems(result.total);
+      setTotalPages(result.totalPages);
+    } catch (error) {
+      clientLogger.error("admin.customers_failed", error);
+      setLoadError("Customer data could not be loaded. Please try again.");
+    } finally {
+      if (!isBackground) setLoading(false);
     }
-    if (!isBackground) setLoading(false);
   }
 
-  const filteredCustomers = customers.filter(
-    (c) =>
-      c.user_id.toLowerCase().includes(search.toLowerCase()) ||
-      (c.name && c.name.toLowerCase().includes(search.toLowerCase())),
-  );
-
-  // Pagination logic
-  const totalPages = Math.ceil(filteredCustomers.length / itemsPerPage);
-  const paginatedCustomers = filteredCustomers.slice(
-    (currentPage - 1) * itemsPerPage,
-    currentPage * itemsPerPage,
-  );
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => void fetchCustomers());
+    return () => {
+      window.cancelAnimationFrame(frame);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentPage, debouncedSearch]);
 
   useEffect(() => {
-    setCurrentPage(1);
-  }, [search]);
+    const frame = window.requestAnimationFrame(() => setCurrentPage(1));
+    return () => window.cancelAnimationFrame(frame);
+  }, [debouncedSearch]);
 
   if (loading) {
     return (
@@ -173,7 +136,7 @@ function AdminCustomers() {
         {/* Mobile View: Cards */}
         <div className="block md:hidden">
           <div className="divide-y divide-border/50">
-            {paginatedCustomers.map((c) => (
+            {customers.map((c) => (
               <div key={c.user_id} className="p-4 sm:p-6 hover:bg-slate-50/50 transition-colors">
                 <div className="flex items-center gap-3 mb-4">
                   <div className="w-12 h-12 rounded-full bg-slate-100 border border-border/50 flex items-center justify-center shrink-0 text-cocoa-deep">
@@ -233,7 +196,7 @@ function AdminCustomers() {
               </tr>
             </thead>
             <tbody className="divide-y divide-border/50">
-              {paginatedCustomers.map((c) => (
+              {customers.map((c) => (
                 <tr key={c.user_id} className="hover:bg-slate-50/50 transition-colors group">
                   <td className="px-6 py-4 flex items-center gap-4 whitespace-nowrap">
                     <div className="w-10 h-10 rounded-full bg-slate-100 border border-border/50 flex items-center justify-center shrink-0 text-cocoa-deep group-hover:bg-cocoa-deep group-hover:text-white transition-colors">
@@ -280,7 +243,21 @@ function AdminCustomers() {
         </div>
 
         {/* Empty State */}
-        {filteredCustomers.length === 0 ? (
+        {loadError ? (
+          <EmptyState
+            icon={UsersIcon}
+            title="Customers could not be loaded"
+            description={loadError}
+            action={
+              <button
+                onClick={() => void fetchCustomers()}
+                className="inline-flex min-h-11 items-center font-medium text-gold hover:text-cocoa"
+              >
+                Try again
+              </button>
+            }
+          />
+        ) : customers.length === 0 ? (
           <EmptyState
             icon={UsersIcon}
             title="No customers found"
@@ -304,7 +281,7 @@ function AdminCustomers() {
           <Pagination
             currentPage={currentPage}
             totalPages={totalPages}
-            totalItems={filteredCustomers.length}
+            totalItems={totalItems}
             itemsPerPage={itemsPerPage}
             onPageChange={setCurrentPage}
           />

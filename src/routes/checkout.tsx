@@ -1,10 +1,14 @@
+/* eslint-disable react-hooks/refs -- React Hook Form returns an event handler and does not invoke checkout callbacks during render. */
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useCallback, useRef, useState, useEffect } from "react";
+import { useCallback, useRef, useState, useEffect, useMemo } from "react";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { useForm, useWatch } from "react-hook-form";
+import { z } from "zod";
 import { useAuth } from "../lib/auth";
 import { useCartStore } from "../store/cartStore";
 import { getPrimaryImage } from "../lib/imageUtils";
+import { ResponsiveProductImage } from "../components/ResponsiveProductImage";
 import {
-  Lock,
   ShoppingBag,
   ShoppingCart,
   CheckCircle,
@@ -16,6 +20,7 @@ import {
   User,
   Phone,
   FileText,
+  ShieldCheck,
 } from "lucide-react";
 import { trackEvent } from "../lib/tracking";
 import {
@@ -25,16 +30,20 @@ import {
   type CheckoutQuote,
 } from "../lib/order.server";
 import { toast } from "sonner";
-import { getClientAccessToken, insforge } from "../lib/insforge";
+import { listDeliveryZones } from "../lib/catalog.server";
+import { useOnlineStatus } from "../hooks/useOnlineStatus";
+import { FeatureRouteError } from "../components/FeatureRouteError";
+import { clientLogger } from "../lib/logger";
 
 export const Route = createFileRoute("/checkout")({
   head: () => ({
     meta: [
-      { title: "Checkout | Aronnoo Store" },
+      { title: "Checkout | Online Store" },
       { name: "robots", content: "noindex, nofollow, noarchive" },
     ],
   }),
   component: CheckoutPage,
+  errorComponent: FeatureRouteError,
 });
 
 function CheckoutPage() {
@@ -47,9 +56,40 @@ interface DeliveryZone {
   charge: number | string;
 }
 
+const plainCheckoutText = (label: string, min: number, max: number) =>
+  z
+    .string()
+    .trim()
+    .min(min, `${label} is required.`)
+    .max(max, `${label} is too long.`)
+    .refine((value) => !/<[^>]*>|__proto__|prototype|constructor/i.test(value), {
+      message: `${label} contains unsupported content.`,
+    });
+
+const checkoutFormSchema = z
+  .object({
+    fullName: plainCheckoutText("Full name", 2, 120),
+    phone: z
+      .string()
+      .trim()
+      .regex(/^(?:\+?880|0)1[3-9][0-9]{8}$/, "Enter a valid Bangladesh mobile number."),
+    address: plainCheckoutText("Address", 5, 500),
+    orderNote: z
+      .string()
+      .trim()
+      .max(500, "Order note is too long.")
+      .refine((value) => !/<[^>]*>|__proto__|prototype|constructor/i.test(value), {
+        message: "Order note contains unsupported content.",
+      }),
+  })
+  .strict();
+
+type CheckoutFormValues = z.infer<typeof checkoutFormSchema>;
+
 function CheckoutContent() {
   const { user } = useAuth();
   const { items, totalAmount, clearCart, hasHydrated } = useCartStore();
+  const isOnline = useOnlineStatus();
   const navigate = useNavigate();
   const submittingRef = useRef(false);
   const initializingIncompleteRef = useRef(false);
@@ -58,12 +98,23 @@ function CheckoutContent() {
   const initiatedCheckoutRef = useRef(false);
   const quoteRequestRef = useRef(0);
 
-  const [formData, setFormData] = useState({
-    fullName: "",
-    phone: "",
-    address: "",
-    orderNote: "",
+  const {
+    register,
+    control,
+    handleSubmit: handleValidatedSubmit,
+    formState: { errors },
+  } = useForm<CheckoutFormValues>({
+    resolver: zodResolver(checkoutFormSchema),
+    defaultValues: { fullName: "", phone: "", address: "", orderNote: "" },
   });
+  const fullName = useWatch({ control, name: "fullName" });
+  const phone = useWatch({ control, name: "phone" });
+  const address = useWatch({ control, name: "address" });
+  const orderNote = useWatch({ control, name: "orderNote" });
+  const formData = useMemo(
+    () => ({ fullName, phone, address, orderNote }),
+    [address, fullName, orderNote, phone],
+  );
 
   const [deliveryZones, setDeliveryZones] = useState<DeliveryZone[]>([]);
   const [deliveryZonesLoading, setDeliveryZonesLoading] = useState(true);
@@ -111,25 +162,26 @@ function CheckoutContent() {
   const subtotal = quote ? quote.subtotalCents / 100 : cartSubtotal;
   const shippingCost = quote ? quote.shippingCents / 100 : 0;
   const discount = quote ? quote.discountCents / 100 : 0;
-  const grandTotal = quote ? quote.totalCents / 100 : 0;
+  const grandTotal = quote ? quote.totalCents / 100 : cartSubtotal;
+  const canSubmit =
+    isOnline &&
+    !loading &&
+    !deliveryZonesLoading &&
+    Boolean(selectedDeliveryZoneId && selectedDeliveryZone) &&
+    Boolean(quote) &&
+    !quoteLoading &&
+    !quoteError &&
+    termsAccepted;
 
   useEffect(() => {
     let cancelled = false;
     async function fetchDeliveryZones() {
       setDeliveryZonesLoading(true);
       try {
-        const { data, error } = await insforge.database
-          .from("delivery_zones")
-          .select("id,zone_name,charge")
-          .eq("is_active", true)
-          .order("charge", { ascending: true });
-        if (error) throw error;
+        const result = await listDeliveryZones();
+        if (!result.success) throw new Error(result.error);
         if (cancelled) return;
-        const zones = (data || []).map((zone) => ({
-          id: String(zone.id),
-          name: String(zone.zone_name),
-          charge: zone.charge,
-        })) as DeliveryZone[];
+        const zones = result.deliveryZones as DeliveryZone[];
         setDeliveryZones(zones);
         setSelectedDeliveryZoneId((current) => {
           if (zones.some((zone) => zone.id === current)) return current;
@@ -140,7 +192,7 @@ function CheckoutContent() {
           );
         });
       } catch {
-        console.error("Failed to load delivery zones");
+        clientLogger.error("checkout.delivery_zones_failed");
         toast.error("Delivery options could not be loaded. Please refresh and try again.");
       } finally {
         if (!cancelled) setDeliveryZonesLoading(false);
@@ -168,8 +220,7 @@ function CheckoutContent() {
         try {
           const res = await upsertIncompleteOrder({
             data: {
-              authToken: getClientAccessToken(),
-              items: items.map((i) => ({ product: i.product, quantity: i.quantity })),
+              items: items.map((i) => ({ product: { id: i.product.id }, quantity: i.quantity })),
               completeness: 0,
             },
           });
@@ -182,7 +233,7 @@ function CheckoutContent() {
             }
           }
         } catch {
-          console.error("Failed to initialize incomplete order");
+          clientLogger.error("checkout.draft_initialize_failed");
         } finally {
           initializingIncompleteRef.current = false;
         }
@@ -216,18 +267,17 @@ function CheckoutContent() {
           data: {
             id: incompleteOrderId,
             clientToken: incompleteOrderToken,
-            authToken: getClientAccessToken(),
             customerName: formData.fullName || undefined,
             customerPhone: formData.phone || undefined,
             customerEmail: user?.email || undefined,
-            items: items.map((i) => ({ product: i.product, quantity: i.quantity })),
+            items: items.map((i) => ({ product: { id: i.product.id }, quantity: i.quantity })),
             shippingAddress: formData,
             deliveryZoneId: selectedDeliveryZoneId || undefined,
             completeness,
           },
         });
       } catch {
-        console.error("Failed to save incomplete order");
+        clientLogger.error("checkout.draft_save_failed");
       } finally {
         if (incompleteSaveTimerRef.current === timer) {
           incompleteSaveTimerRef.current = null;
@@ -255,105 +305,86 @@ function CheckoutContent() {
     user,
   ]);
 
-  // Recalculate discount if subtotal or appliedCoupon changes
   useEffect(() => {
-    if (appliedCoupon) {
-      const minSpend = appliedCoupon.minimum_spend ? Number(appliedCoupon.minimum_spend) : 0;
-      if (subtotal < minSpend) {
-        setAppliedCoupon(null);
-        setDiscount(0);
-        toast.info(`Coupon removed: minimum spend of ৳${minSpend} is no longer met`);
+    let cancelled = false;
+
+    async function fetchQuote() {
+      if (items.length === 0) {
+        setQuote(null);
         return;
       }
-      const val = Number(appliedCoupon.value);
-      let calculatedDiscount = 0;
-      if (appliedCoupon.type === "percentage") {
-        calculatedDiscount = subtotal * (val / 100);
-      } else {
-        calculatedDiscount = val;
+      setQuoteLoading(true);
+      setQuoteError("");
+      try {
+        const res = await quoteCheckout({
+          data: {
+            items: items.map((i) => ({
+              product: { id: i.product.id },
+              quantity: i.quantity,
+            })),
+            deliveryZoneId: selectedDeliveryZoneId || "",
+            couponCode: appliedCouponCode || undefined,
+          },
+        });
+        if (cancelled) return;
+        if (res.success && res.quote) {
+          setQuote(res.quote);
+        } else {
+          setQuoteError(res.error || "Failed to calculate quote");
+          if (
+            res.error?.toLowerCase().includes("coupon") ||
+            res.error?.toLowerCase().includes("minimum")
+          ) {
+            toast.error(res.error || "Invalid coupon");
+            setAppliedCouponCode(null);
+          }
+        }
+      } catch (err) {
+        if (!cancelled) setQuoteError("Network error calculating quote");
+      } finally {
+        if (!cancelled) setQuoteLoading(false);
       }
-      if (calculatedDiscount > subtotal) {
-        calculatedDiscount = subtotal;
-      }
-      setDiscount(calculatedDiscount);
-    } else {
-      setDiscount(0);
     }
-  }, [subtotal, appliedCoupon]);
 
-  const handleApplyCoupon = async () => {
+    const timer = setTimeout(fetchQuote, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [items, selectedDeliveryZoneId, appliedCouponCode]);
+
+  const handleApplyCoupon = () => {
     if (!couponCode.trim()) {
       toast.error("Please enter a coupon code");
       return;
     }
-    try {
-      const { data, error } = await insforge.database
-        .from("coupons")
-        .select("*")
-        .ilike("code", couponCode.trim())
-        .eq("is_active", true)
-        .maybeSingle();
-
-      if (error) throw error;
-      if (!data) {
-        toast.error("Invalid coupon code");
-        return;
-      }
-
-      if (data.valid_until && new Date(data.valid_until).getTime() < Date.now()) {
-        toast.error("This coupon has expired");
-        return;
-      }
-      if (data.usage_limit !== null && data.used_count >= data.usage_limit) {
-        toast.error("This coupon usage limit has been reached");
-        return;
-      }
-      const minSpend = data.minimum_spend ? Number(data.minimum_spend) : 0;
-      if (subtotal < minSpend) {
-        toast.error(`Minimum spend of ৳${minSpend} required for this coupon`);
-        return;
-      }
-
-      const val = Number(data.value);
-      let calculatedDiscount = 0;
-      if (data.type === "percentage") {
-        calculatedDiscount = subtotal * (val / 100);
-      } else {
-        calculatedDiscount = val;
-      }
-      if (calculatedDiscount > subtotal) {
-        calculatedDiscount = subtotal;
-      }
-
-      setAppliedCoupon(data);
-      setDiscount(calculatedDiscount);
-      toast.success("Coupon applied successfully!");
-    } catch {
-      console.error("Failed to apply coupon");
-      toast.error("Failed to apply coupon");
-    }
+    setAppliedCouponCode(couponCode.trim());
   };
 
   useEffect(() => {
-    if (hasHydrated && items.length > 0 && !initiatedCheckoutRef.current) {
+    if (
+      hasHydrated &&
+      items.length > 0 &&
+      selectedDeliveryZone &&
+      quote &&
+      !quoteLoading &&
+      !initiatedCheckoutRef.current
+    ) {
       initiatedCheckoutRef.current = true;
+      const totalQuantity = items.reduce((acc, item) => acc + item.quantity, 0);
       void trackEvent({
         eventName: "InitiateCheckout",
         payload: {
+          content_type: "product",
           content_ids: items.map((i) => i.product.id),
           contents: items.map((i) => ({ id: i.product.id, quantity: i.quantity })),
-          value: Number(grandTotal),
+          value: quote.totalCents / 100,
           currency: "BDT",
-          num_items: items.length,
+          num_items: totalQuantity,
         },
       });
     }
-  }, [grandTotal, hasHydrated, items]);
-
-  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-    const { name, value } = e.target;
-    setFormData((prev) => ({ ...prev, [name]: value }));
-  };
+  }, [hasHydrated, items, quote, quoteLoading, selectedDeliveryZone]);
 
   if (!hasHydrated) {
     return (
@@ -374,8 +405,7 @@ function CheckoutContent() {
           Your cart is empty
         </h1>
         <p className="text-mute max-w-md mx-auto mb-8">
-          Looks like you haven't added anything to your cart yet. Discover our premium collection
-          and find something you love.
+          You have not added anything to your cart yet. Browse the active catalog to continue.
         </p>
         <button
           onClick={() => navigate({ to: "/shop", search: { category: "All", q: "" } })}
@@ -388,12 +418,16 @@ function CheckoutContent() {
     );
   }
 
-  async function handleCheckout(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleCheckout(validatedForm: CheckoutFormValues) {
     if (submittingRef.current) return;
     submittingRef.current = true;
     if (items.length === 0 || subtotal <= 0) {
       toast.error("Your cart is empty or invalid.");
+      submittingRef.current = false;
+      return;
+    }
+    if (!isOnline) {
+      toast.error("You are offline. Reconnect before placing your order.");
       submittingRef.current = false;
       return;
     }
@@ -404,6 +438,11 @@ function CheckoutContent() {
     }
     if (!selectedDeliveryZoneId || !selectedDeliveryZone) {
       toast.error("Please select an available delivery zone.");
+      submittingRef.current = false;
+      return;
+    }
+    if (!quote || quoteLoading || quoteError) {
+      toast.error(quoteError || "Please wait while we verify your order total.");
       submittingRef.current = false;
       return;
     }
@@ -421,15 +460,11 @@ function CheckoutContent() {
       }
       const res = await createOrder({
         data: {
-          authToken: getClientAccessToken(),
-          items: items.map((i) => ({ product: i.product, quantity: i.quantity })) as unknown as {
-            product: { id: string; name: string };
-            quantity: number;
-          }[],
+          items: items.map((i) => ({ product: { id: i.product.id }, quantity: i.quantity })),
           totalAmount: grandTotal,
-          shippingAddress: formData,
+          shippingAddress: validatedForm,
           paymentMethod: "Cash on Delivery",
-          couponCode: appliedCoupon?.code || undefined,
+          couponCode: appliedCouponCode || undefined,
           deliveryZoneId: selectedDeliveryZoneId,
           checkoutKey,
           incompleteOrderId: incompleteOrderId,
@@ -437,24 +472,37 @@ function CheckoutContent() {
         },
       });
 
-      if (!res.success) throw new Error(res.error || "Failed to create order");
+      if (!res.success) {
+        if (res.code === "STALE_DRAFT") {
+          setIncompleteOrderId(undefined);
+          setIncompleteOrderToken(undefined);
+          sessionStorage.removeItem("aronnoo_incomplete_order_token");
+          sessionStorage.removeItem("aronnoo_incomplete_order_id");
+          throw new Error(
+            "Your checkout session expired. We've refreshed it. Please try placing your order again.",
+          );
+        }
+        throw new Error(res.error || "Failed to create order");
+      }
 
       const data = res.order;
 
+      const totalQuantity = items.reduce((acc, item) => acc + item.quantity, 0);
       void trackEvent({
         eventName: "Purchase",
         eventId: data.id,
         userData: {
-          ph: formData.phone,
-          fn: formData.fullName,
+          ph: validatedForm.phone,
+          fn: validatedForm.fullName,
           em: user?.email,
         },
         payload: {
+          content_type: "product",
           value: Number(data.total_amount),
           currency: "BDT",
           content_ids: items.map((i) => i.product.id),
           contents: items.map((i) => ({ id: i.product.id, quantity: i.quantity })),
-          num_items: items.length,
+          num_items: totalQuantity,
           order_id: data.id,
         },
       }).catch(() => undefined);
@@ -469,7 +517,7 @@ function CheckoutContent() {
       clearCart();
       window.scrollTo(0, 0);
     } catch (err: unknown) {
-      console.error("Checkout failed");
+      clientLogger.error("checkout.submit_failed", err);
       const errMsg = err instanceof Error ? err.message : String(err);
       toast.error(errMsg || "Checkout failed. Please try again.");
     } finally {
@@ -518,7 +566,7 @@ function CheckoutContent() {
             </h2>
             <p className="text-slate-500 text-lg mb-2 font-medium">Thank you for your purchase!</p>
             <p className="text-slate-400 text-sm mb-10 max-w-xs mx-auto">
-              We've received your order and our delivery partner will be in touch with you shortly.
+              Your order was recorded successfully. Use order tracking to follow its current status.
             </p>
 
             <div className="space-y-3">
@@ -546,9 +594,11 @@ function CheckoutContent() {
           <div key={item.product.id} className="flex gap-4 group items-center">
             <div className="h-16 w-16 shrink-0 rounded-xl overflow-hidden bg-slate-50 border border-border/50 relative">
               {getPrimaryImage(item.product) ? (
-                <img
+                <ResponsiveProductImage
                   src={getPrimaryImage(item.product)!}
                   alt={item.product.name}
+                  widths={[160, 240, 320]}
+                  sizes="64px"
                   loading="lazy"
                   decoding="async"
                   className="h-full w-full object-cover transition-transform group-hover:scale-105"
@@ -582,9 +632,16 @@ function CheckoutContent() {
         <button
           type="button"
           onClick={handleApplyCoupon}
-          className="min-h-11 rounded-xl border border-gold text-cocoa-deep px-5 font-semibold hover:bg-gold/10 transition-colors shrink-0"
+          disabled={quoteLoading}
+          className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-xl border border-gold px-5 font-semibold text-cocoa-deep transition-colors hover:bg-gold/10 disabled:cursor-wait disabled:opacity-60"
         >
-          Apply
+          {quoteLoading ? (
+            <>
+              <LoaderIcon aria-hidden="true" className="h-4 w-4 animate-spin" /> Applying
+            </>
+          ) : (
+            "Apply"
+          )}
         </button>
       </div>
 
@@ -595,7 +652,7 @@ function CheckoutContent() {
         </div>
         {discount > 0 && (
           <div className="flex justify-between text-green-600">
-            <span>Discount ({appliedCoupon?.code})</span>
+            <span>Discount ({appliedCouponCode})</span>
             <span className="font-bold">-BDT {discount.toFixed(2)}</span>
           </div>
         )}
@@ -619,21 +676,14 @@ function CheckoutContent() {
             className="w-5 h-5 rounded border-border text-gold focus:ring-gold bg-white cursor-pointer shrink-0"
           />
           <span className="text-sm text-slate-500 font-medium select-none group-hover:text-slate-700 transition-colors">
-            I agree to the{" "}
-            <a
-              href="#"
-              className="text-cocoa-deep hover:underline"
-              onClick={(e) => e.preventDefault()}
-            >
-              Terms & Conditions
-            </a>
+            I confirm the delivery details and cash-on-delivery total.
           </span>
         </label>
 
         <button
           type="submit"
           form="checkout-form"
-          disabled={loading || !termsAccepted || deliveryZonesLoading || !selectedDeliveryZoneId}
+          disabled={!canSubmit}
           className="min-h-12 w-full rounded-xl bg-cocoa-deep text-cream px-6 font-bold text-base hover:bg-cocoa transition-all shadow-md disabled:opacity-50 disabled:cursor-not-allowed flex justify-center items-center gap-2"
         >
           {loading ? (
@@ -646,13 +696,8 @@ function CheckoutContent() {
         </button>
       </div>
 
-      <div className="flex items-center justify-center gap-4 mt-6 text-xs font-semibold text-slate-400">
-        <div className="flex items-center gap-1">
-          <ShieldCheck className="w-3.5 h-3.5" /> Secure
-        </div>
-        <div className="flex items-center gap-1">
-          <CheckCircle className="w-3.5 h-3.5" /> Protected
-        </div>
+      <div className="mt-6 flex items-center justify-center gap-1 text-xs font-semibold text-slate-400">
+        <ShieldCheck className="h-3.5 w-3.5" /> Stock and totals are verified before ordering
       </div>
     </div>
   );
@@ -720,7 +765,12 @@ function CheckoutContent() {
         <div className="flex flex-col-reverse lg:flex-row gap-8 lg:gap-12 items-start">
           {/* Main Checkout Form */}
           <div className="flex-1 w-full bg-white p-4 sm:p-8 rounded-[24px] shadow-sm border border-border/50">
-            <form id="checkout-form" onSubmit={handleCheckout} className="space-y-8">
+            <form
+              id="checkout-form"
+              onSubmit={handleValidatedSubmit(handleCheckout)}
+              className="space-y-8"
+              noValidate
+            >
               {/* Shipping Information */}
               <div className="space-y-5">
                 <div className="flex items-center gap-3 mb-6">
@@ -738,67 +788,107 @@ function CheckoutContent() {
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="text-sm font-semibold text-slate-600 flex items-center gap-2 ml-1">
+                  <label
+                    htmlFor="checkout-full-name"
+                    className="text-sm font-semibold text-slate-600 flex items-center gap-2 ml-1"
+                  >
                     <User className="w-4 h-4 text-slate-400" /> Full Name
                   </label>
                   <input
                     required
+                    id="checkout-full-name"
                     type="text"
-                    name="fullName"
-                    value={formData.fullName}
-                    onChange={handleInputChange}
+                    autoComplete="name"
+                    {...register("fullName")}
+                    aria-invalid={Boolean(errors.fullName)}
+                    aria-describedby={errors.fullName ? "checkout-full-name-error" : undefined}
                     className="min-h-12 w-full rounded-xl border border-border/80 bg-white px-4 text-sm transition-all focus:border-gold focus:outline-none focus:ring-4 focus:ring-gold/10 placeholder:text-slate-300"
                     placeholder="Your full name"
                   />
+                  {errors.fullName?.message && (
+                    <p id="checkout-full-name-error" role="alert" className="text-sm text-red-700">
+                      {errors.fullName.message}
+                    </p>
+                  )}
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="text-sm font-semibold text-slate-600 flex items-center gap-2 ml-1">
+                  <label
+                    htmlFor="checkout-phone"
+                    className="text-sm font-semibold text-slate-600 flex items-center gap-2 ml-1"
+                  >
                     <Phone className="w-4 h-4 text-slate-400" /> Phone Number
                   </label>
                   <input
                     required
+                    id="checkout-phone"
                     type="tel"
-                    name="phone"
-                    value={formData.phone}
-                    onChange={handleInputChange}
+                    inputMode="tel"
+                    autoComplete="tel"
+                    {...register("phone")}
+                    aria-invalid={Boolean(errors.phone)}
+                    aria-describedby={errors.phone ? "checkout-phone-error" : undefined}
                     pattern="(?:\+?880|0)1[3-9][0-9]{8}"
                     title="Enter a Bangladesh mobile number, for example 01712345678"
                     maxLength={24}
                     className="min-h-12 w-full rounded-xl border border-border/80 bg-white px-4 text-sm transition-all focus:border-gold focus:outline-none focus:ring-4 focus:ring-gold/10 placeholder:text-slate-300"
-                    placeholder="+880 1XXX-XXXXXX"
+                    placeholder="01712345678"
                   />
+                  {errors.phone?.message && (
+                    <p id="checkout-phone-error" role="alert" className="text-sm text-red-700">
+                      {errors.phone.message}
+                    </p>
+                  )}
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="text-sm font-semibold text-slate-600 flex items-center gap-2 ml-1">
+                  <label
+                    htmlFor="checkout-address"
+                    className="text-sm font-semibold text-slate-600 flex items-center gap-2 ml-1"
+                  >
                     <MapPin className="w-4 h-4 text-slate-400" /> Full Address
                   </label>
                   <textarea
                     required
-                    name="address"
-                    value={formData.address}
-                    onChange={handleInputChange}
+                    id="checkout-address"
+                    autoComplete="street-address"
+                    {...register("address")}
+                    aria-invalid={Boolean(errors.address)}
+                    aria-describedby={errors.address ? "checkout-address-error" : undefined}
                     rows={3}
                     maxLength={500}
                     className="w-full rounded-xl border border-border/80 bg-white px-4 py-3 text-sm transition-all focus:border-gold focus:outline-none focus:ring-4 focus:ring-gold/10 placeholder:text-slate-300 resize-none"
                     placeholder="House #, Road #, Area..."
                   />
+                  {errors.address?.message && (
+                    <p id="checkout-address-error" role="alert" className="text-sm text-red-700">
+                      {errors.address.message}
+                    </p>
+                  )}
                 </div>
 
                 <div className="space-y-1.5 pt-2">
-                  <label className="text-sm font-semibold text-slate-600 flex items-center gap-2 ml-1">
+                  <label
+                    htmlFor="checkout-order-note"
+                    className="text-sm font-semibold text-slate-600 flex items-center gap-2 ml-1"
+                  >
                     <FileText className="w-4 h-4 text-slate-400" /> Order Note (Optional)
                   </label>
                   <textarea
-                    name="orderNote"
-                    value={formData.orderNote}
-                    onChange={handleInputChange}
+                    id="checkout-order-note"
+                    {...register("orderNote")}
+                    aria-invalid={Boolean(errors.orderNote)}
+                    aria-describedby={errors.orderNote ? "checkout-order-note-error" : undefined}
                     rows={2}
                     maxLength={500}
                     className="w-full rounded-xl border border-border/80 bg-white px-4 py-3 text-sm transition-all focus:border-gold focus:outline-none focus:ring-4 focus:ring-gold/10 placeholder:text-slate-300 resize-none"
                     placeholder="Any special instructions for delivery..."
                   />
+                  {errors.orderNote?.message && (
+                    <p id="checkout-order-note-error" role="alert" className="text-sm text-red-700">
+                      {errors.orderNote.message}
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -894,57 +984,16 @@ function CheckoutContent() {
                       <CheckCircle className="w-6 h-6" />
                     </div>
                   </div>
-
-                  {/* Mock disabled payment methods */}
-                  <div className="p-4 rounded-xl border border-border/50 bg-slate-50/50 flex items-center gap-4 opacity-50 grayscale select-none">
-                    <div className="w-12 h-12 rounded-lg border border-slate-200 bg-white flex items-center justify-center shrink-0 shadow-sm overflow-hidden">
-                      <div className="w-5 h-8 bg-pink-500 rounded-sm"></div>
-                    </div>
-                    <div>
-                      <h4 className="font-bold text-slate-700 flex flex-wrap items-center gap-2">
-                        bKash{" "}
-                        <span className="bg-slate-200 text-slate-500 text-[10px] px-2 py-0.5 rounded-full font-bold">
-                          Coming Soon
-                        </span>
-                      </h4>
-                      <p className="text-xs text-slate-500 mt-0.5 font-medium">
-                        Pay with bKash mobile banking
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="p-4 rounded-xl border border-border/50 bg-slate-50/50 flex items-center gap-4 opacity-50 grayscale select-none">
-                    <div className="w-12 h-12 rounded-lg border border-slate-200 bg-white flex items-center justify-center shrink-0 shadow-sm overflow-hidden">
-                      <svg
-                        className="w-6 h-6 text-slate-500"
-                        fill="none"
-                        stroke="currentColor"
-                        viewBox="0 0 24 24"
-                      >
-                        <rect width="20" height="14" x="2" y="5" rx="2" />
-                        <line x1="2" x2="22" y1="10" y2="10" />
-                      </svg>
-                    </div>
-                    <div>
-                      <h4 className="font-bold text-slate-700 flex flex-wrap items-center gap-2">
-                        Card Payment{" "}
-                        <span className="bg-slate-200 text-slate-500 text-[10px] px-2 py-0.5 rounded-full font-bold">
-                          Coming Soon
-                        </span>
-                      </h4>
-                      <p className="text-xs text-slate-500 mt-0.5 font-medium">
-                        Pay with credit/debit card
-                      </p>
-                    </div>
-                  </div>
                 </div>
 
                 <div className="bg-[#fffdf5] border border-[#fef0c7] p-3.5 rounded-xl flex items-start sm:items-center gap-3 mt-5 text-[13px] font-medium text-amber-900 shadow-sm">
-                  <span className="text-lg leading-none shrink-0">💵</span>
+                  <span className="text-lg leading-none shrink-0" aria-hidden="true">
+                    ৳
+                  </span>
                   <span>
-                    <strong className="font-bold text-amber-950">Cash on Delivery:</strong> Please
-                    keep the exact amount ready. Our delivery partner will collect{" "}
-                    <strong>৳{grandTotal.toFixed(0)}</strong> at your doorstep.
+                    <strong className="font-bold text-amber-950">Cash on Delivery:</strong> the
+                    delivery partner will collect <strong>৳{grandTotal.toFixed(0)}</strong> when the
+                    order arrives.
                   </span>
                 </div>
               </div>
@@ -959,21 +1008,14 @@ function CheckoutContent() {
                     className="w-5 h-5 rounded border-border text-gold focus:ring-gold bg-white cursor-pointer shrink-0"
                   />
                   <span className="text-sm text-slate-500 font-medium select-none group-hover:text-slate-700 transition-colors">
-                    I agree to the{" "}
-                    <a
-                      href="#"
-                      className="text-cocoa-deep hover:underline"
-                      onClick={(e) => e.preventDefault()}
-                    >
-                      Terms & Conditions
-                    </a>
+                    I confirm the delivery details and cash-on-delivery total.
                   </span>
                 </label>
 
                 <button
                   type="submit"
                   id="purchase-submit-btn"
-                  disabled={loading || !termsAccepted}
+                  disabled={!canSubmit}
                   className="min-h-12 w-full rounded-xl bg-cocoa-deep text-cream px-6 font-bold text-base sm:text-lg hover:bg-cocoa transition-all shadow-md disabled:opacity-50 disabled:cursor-not-allowed flex justify-center items-center gap-2"
                 >
                   {loading ? (
@@ -985,7 +1027,8 @@ function CheckoutContent() {
                   )}
                 </button>
                 <div className="flex items-center justify-center gap-2 mt-4 text-xs font-semibold text-slate-400">
-                  <Lock className="w-3.5 h-3.5" /> Secure SSL Checkout
+                  <ShieldCheck className="h-3.5 w-3.5" /> Stock and totals are verified before
+                  ordering
                 </div>
               </div>
             </form>

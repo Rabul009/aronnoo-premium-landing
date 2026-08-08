@@ -10,7 +10,7 @@ The Aronnoo E2E testing framework is designed to perform integration and E2E ver
 
 ### Environment & Connections
 
-- **Database Connection**: The test runner connects directly to the PostgreSQL database instance using standard PostgreSQL client connection parameters:
+- **Database Connection**: The mutation runner connects only to an explicitly confirmed isolated audit, test, or local PostgreSQL database:
   - URL: use `DATABASE_URL` or `DB_URL` from your local/deployment environment.
 - **SDK Client**: Tests use the `@insforge/sdk` client to execute operations through the InsForge API gateway:
   - Gateway URL: `https://YOUR_INSFORGE_APPKEY.us-east.insforge.app`
@@ -95,10 +95,15 @@ The custom runner is implemented in `scripts/run-e2e-tests.js` and works as foll
 
 ### Run Command
 
+The runner refuses to start unless the caller provides the exact approved API origin, database
+host/name, a non-production backend kind, and the literal isolated-backend confirmation documented
+in `.env.example`. Remote database URLs must enforce TLS. A network guard prevents courier, Meta, or
+any other non-InsForge request during the run.
+
 To run Tier 1 E2E tests:
 
 ```bash
-node scripts/run-e2e-tests.js --tier=1
+npm run test:e2e -- --tier=1
 ```
 
 ---

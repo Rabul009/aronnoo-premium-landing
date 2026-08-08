@@ -1,15 +1,19 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { useForm } from "react-hook-form";
+import { z } from "zod";
+import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { checkCustomerAuthRateLimit } from "../lib/auth-rate-limit.server";
-import { establishAdminSession } from "../lib/admin-auth.server";
 import { useAuth } from "../lib/auth";
-import { getClientAccessToken, insforge } from "../lib/insforge";
+import { getAuthInsforge, getSessionInsforge } from "../lib/insforge";
+import { signInCustomer, signUpCustomer, verifyCustomerEmail } from "../lib/customer-auth.server";
 
 export const Route = createFileRoute("/auth")({
   head: () => ({
     meta: [
-      { title: "Account | Aronnoo Store" },
+      { title: "Account | Online Store" },
       { name: "robots", content: "noindex, nofollow, noarchive" },
     ],
   }),
@@ -17,6 +21,14 @@ export const Route = createFileRoute("/auth")({
 });
 
 type AuthMode = "signin" | "signup" | "verify" | "forgot" | "reset";
+
+type AuthFormValues = {
+  name: string;
+  email: string;
+  password: string;
+  confirmPassword: string;
+  otp: string;
+};
 
 type PublicAuthConfig = {
   passwordMinLength: number;
@@ -72,11 +84,6 @@ function getSafeRedirect() {
 
 function AuthPage() {
   const [mode, setMode] = useState<AuthMode>("signin");
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [confirmPassword, setConfirmPassword] = useState("");
-  const [otp, setOtp] = useState("");
   const [resetToken, setResetToken] = useState("");
   const [authConfig, setAuthConfig] = useState(DEFAULT_AUTH_CONFIG);
   const [error, setError] = useState("");
@@ -85,20 +92,94 @@ function AuthPage() {
   const redirectingRef = useRef(false);
   const { user, refreshUser } = useAuth();
   const navigate = useNavigate();
+  const authFormSchema = useMemo(
+    () =>
+      z
+        .object({
+          name: z.string().trim().max(100, "Name is too long."),
+          email: z.string().trim().email("Enter a valid email address.").max(254),
+          password: z.string().max(128, "Password is too long."),
+          confirmPassword: z.string().max(128, "Password is too long."),
+          otp: z
+            .string()
+            .regex(/^\d{0,6}$/, "Enter only digits.")
+            .max(6),
+        })
+        .strict()
+        .superRefine((values, context) => {
+          if (mode === "signup" && values.name.length < 2) {
+            context.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ["name"],
+              message: "Enter your full name.",
+            });
+          }
+          if (mode === "signup" || mode === "reset") {
+            const passwordError = getPasswordError(values.password, authConfig);
+            if (passwordError) {
+              context.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ["password"],
+                message: passwordError,
+              });
+            }
+          } else if (mode === "signin" && !values.password) {
+            context.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ["password"],
+              message: "Enter your password.",
+            });
+          }
+          if (
+            (mode === "signup" || mode === "reset") &&
+            values.password !== values.confirmPassword
+          ) {
+            context.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ["confirmPassword"],
+              message: "Passwords do not match.",
+            });
+          }
+          const requiresOtp =
+            mode === "verify" ||
+            (mode === "reset" && authConfig.resetPasswordMethod === "code" && !resetToken);
+          if (requiresOtp && !/^\d{6}$/.test(values.otp)) {
+            context.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ["otp"],
+              message: "Enter the six-digit code.",
+            });
+          }
+        }),
+    [authConfig, mode, resetToken],
+  );
+  const {
+    register,
+    handleSubmit: handleValidatedSubmit,
+    getValues,
+    setValue,
+    clearErrors,
+    formState: { errors },
+  } = useForm<AuthFormValues>({
+    resolver: zodResolver(authFormSchema),
+    defaultValues: { name: "", email: "", password: "", confirmPassword: "", otp: "" },
+  });
 
   useEffect(() => {
     let cancelled = false;
-    void insforge.auth.getPublicAuthConfig().then(({ data }) => {
-      if (cancelled || !data) return;
-      setAuthConfig({
-        passwordMinLength: data.passwordMinLength,
-        requireNumber: data.requireNumber,
-        requireLowercase: data.requireLowercase,
-        requireUppercase: data.requireUppercase,
-        requireSpecialChar: data.requireSpecialChar,
-        verifyEmailMethod: data.verifyEmailMethod,
-        resetPasswordMethod: data.resetPasswordMethod,
-        oAuthProviders: data.oAuthProviders,
+    void getSessionInsforge().then((client) => {
+      void client.auth.getPublicAuthConfig().then(({ data }) => {
+        if (cancelled || !data) return;
+        setAuthConfig({
+          passwordMinLength: data.passwordMinLength,
+          requireNumber: data.requireNumber,
+          requireLowercase: data.requireLowercase,
+          requireUppercase: data.requireUppercase,
+          requireSpecialChar: data.requireSpecialChar,
+          verifyEmailMethod: data.verifyEmailMethod,
+          resetPasswordMethod: data.resetPasswordMethod,
+          oAuthProviders: data.oAuthProviders,
+        });
       });
     });
     return () => {
@@ -112,16 +193,19 @@ function AuthPage() {
     const callbackStatus = params.get("insforge_status");
     const token = params.get("token");
 
-    if (callbackType === "verify_email" && callbackStatus === "success") {
-      setNotice("Email verified. You can now sign in.");
-      setMode("signin");
-    } else if (callbackType === "reset_password" && callbackStatus === "ready" && token) {
-      setResetToken(token);
-      setMode("reset");
-      setNotice("Choose a new password for your account.");
-    } else if (callbackStatus === "error") {
-      setError("The authentication link is invalid or expired. Please request a new one.");
-    }
+    const frame = window.requestAnimationFrame(() => {
+      if (callbackType === "verify_email" && callbackStatus === "success") {
+        setNotice("Email verified. You can now sign in.");
+        setMode("signin");
+      } else if (callbackType === "reset_password" && callbackStatus === "ready" && token) {
+        setResetToken(token);
+        setMode("reset");
+        setNotice("Choose a new password for your account.");
+      } else if (callbackStatus === "error") {
+        setError("The authentication link is invalid or expired. Please request a new one.");
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
   }, []);
 
   useEffect(() => {
@@ -129,15 +213,7 @@ function AuthPage() {
     redirectingRef.current = true;
 
     if (user.role === "admin") {
-      void establishAdminSession({ data: { authToken: getClientAccessToken() } })
-        .then((result) => {
-          if (!result.success) throw new Error("Admin session rejected.");
-          return navigate({ to: "/admin" });
-        })
-        .catch(() => {
-          redirectingRef.current = false;
-          setError("Admin access could not be verified. Please use the admin sign-in page.");
-        });
+      void navigate({ to: "/admin" });
       return;
     }
 
@@ -152,53 +228,49 @@ function AuthPage() {
   const resetFeedback = () => {
     setError("");
     setNotice("");
+    clearErrors();
   };
 
   const switchMode = (nextMode: AuthMode) => {
     resetFeedback();
     setMode(nextMode);
-    setPassword("");
-    setConfirmPassword("");
-    setOtp("");
+    setValue("password", "");
+    setValue("confirmPassword", "");
+    setValue("otp", "");
     if (nextMode !== "reset") setResetToken("");
   };
 
   const checkAuthRateLimit = async (
     action:
       "signin" | "signup" | "verify" | "resend-verification" | "request-reset" | "reset-password",
+    submittedEmail = getValues("email"),
   ) => {
-    const result = await checkCustomerAuthRateLimit({ data: { email, action } });
+    const result = await checkCustomerAuthRateLimit({ data: { email: submittedEmail, action } });
     if (!result.success) throw new Error(result.error);
   };
 
-  const handleSubmit = async (event: React.FormEvent) => {
-    event.preventDefault();
+  const submitAuth = async (values: AuthFormValues) => {
     resetFeedback();
     setLoading(true);
 
     try {
-      const normalizedEmail = email.trim().toLowerCase();
+      const normalizedEmail = values.email.trim().toLowerCase();
 
       if (mode === "signup") {
-        await checkAuthRateLimit("signup");
-        if (name.trim().length < 2 || name.trim().length > 100) {
-          throw new Error("Please enter your full name.");
-        }
-        if (password !== confirmPassword) throw new Error("Passwords do not match.");
-        const passwordError = getPasswordError(password, authConfig);
-        if (passwordError) throw new Error(passwordError);
+        await checkAuthRateLimit("signup", normalizedEmail);
 
-        const { data, error: signUpError } = await insforge.auth.signUp({
-          email: normalizedEmail,
-          password,
-          name: name.trim(),
-          redirectTo: `${window.location.origin}/auth`,
+        const result = await signUpCustomer({
+          data: {
+            email: normalizedEmail,
+            password: values.password,
+            name: values.name.trim(),
+          },
         });
-        if (signUpError) throw signUpError;
+        if (!result.success) throw new Error(result.error);
 
-        if (data?.requireEmailVerification) {
-          setPassword("");
-          setConfirmPassword("");
+        if (result.requireEmailVerification) {
+          setValue("password", "");
+          setValue("confirmPassword", "");
           if (authConfig.verifyEmailMethod === "code") {
             setMode("verify");
             setNotice("Enter the six-digit verification code sent to your email.");
@@ -215,19 +287,18 @@ function AuthPage() {
       }
 
       if (mode === "signin") {
-        await checkAuthRateLimit("signin");
-        const { error: signInError } = await insforge.auth.signInWithPassword({
-          email: normalizedEmail,
-          password,
+        await checkAuthRateLimit("signin", normalizedEmail);
+        const result = await signInCustomer({
+          data: { email: normalizedEmail, password: values.password },
         });
-        if (signInError) {
-          if (signInError.statusCode === 403 && /verif/i.test(signInError.message || "")) {
+        if (!result.success) {
+          if (result.requiresVerification) {
             setMode("verify");
-            setPassword("");
+            setValue("password", "");
             setNotice("Verify your email to finish signing in.");
             return;
           }
-          throw signInError;
+          throw new Error(result.error);
         }
 
         toast.success("Welcome back.");
@@ -236,13 +307,11 @@ function AuthPage() {
       }
 
       if (mode === "verify") {
-        await checkAuthRateLimit("verify");
-        if (!/^\d{6}$/.test(otp)) throw new Error("Enter the six-digit verification code.");
-        const { data, error: verifyError } = await insforge.auth.verifyEmail({
-          email: normalizedEmail,
-          otp,
+        await checkAuthRateLimit("verify", normalizedEmail);
+        const result = await verifyCustomerEmail({
+          data: { email: normalizedEmail, otp: values.otp },
         });
-        if (verifyError || !data?.user) throw verifyError || new Error("Verification failed.");
+        if (!result.success) throw new Error(result.error);
 
         toast.success("Email verified.");
         await refreshUser();
@@ -250,8 +319,9 @@ function AuthPage() {
       }
 
       if (mode === "forgot") {
-        await checkAuthRateLimit("request-reset");
-        const { error: resetEmailError } = await insforge.auth.sendResetPasswordEmail({
+        await checkAuthRateLimit("request-reset", normalizedEmail);
+        const authClient = await getAuthInsforge();
+        const { error: resetEmailError } = await authClient.auth.sendResetPasswordEmail({
           email: normalizedEmail,
           redirectTo: `${window.location.origin}/auth`,
         });
@@ -266,17 +336,14 @@ function AuthPage() {
         return;
       }
 
-      await checkAuthRateLimit("reset-password");
-      if (password !== confirmPassword) throw new Error("Passwords do not match.");
-      const passwordError = getPasswordError(password, authConfig);
-      if (passwordError) throw new Error(passwordError);
+      await checkAuthRateLimit("reset-password", normalizedEmail);
+      const authClient = await getAuthInsforge();
 
       let token = resetToken;
       if (!token) {
-        if (!/^\d{6}$/.test(otp)) throw new Error("Enter the six-digit reset code.");
-        const { data, error: exchangeError } = await insforge.auth.exchangeResetPasswordToken({
+        const { data, error: exchangeError } = await authClient.auth.exchangeResetPasswordToken({
           email: normalizedEmail,
-          code: otp,
+          code: values.otp,
         });
         if (exchangeError || !data?.token) {
           throw exchangeError || new Error("Reset code could not be verified.");
@@ -284,15 +351,15 @@ function AuthPage() {
         token = data.token;
       }
 
-      const { error: resetError } = await insforge.auth.resetPassword({
-        newPassword: password,
+      const { error: resetError } = await authClient.auth.resetPassword({
+        newPassword: values.password,
         otp: token,
       });
       if (resetError) throw resetError;
 
-      setPassword("");
-      setConfirmPassword("");
-      setOtp("");
+      setValue("password", "");
+      setValue("confirmPassword", "");
+      setValue("otp", "");
       setResetToken("");
       setMode("signin");
       setNotice("Password updated. You can now sign in.");
@@ -327,9 +394,11 @@ function AuthPage() {
     resetFeedback();
     setLoading(true);
     try {
-      await checkAuthRateLimit("resend-verification");
-      const { error: resendError } = await insforge.auth.resendVerificationEmail({
-        email: email.trim().toLowerCase(),
+      const currentEmail = getValues("email").trim().toLowerCase();
+      await checkAuthRateLimit("resend-verification", currentEmail);
+      const authClient = await getAuthInsforge();
+      const { error: resendError } = await authClient.auth.resendVerificationEmail({
+        email: currentEmail,
         redirectTo: `${window.location.origin}/auth`,
       });
       if (resendError) throw resendError;
@@ -350,7 +419,8 @@ function AuthPage() {
     resetFeedback();
     setLoading(true);
     try {
-      const { error: googleError } = await insforge.auth.signInWithOAuth("google", {
+      const authClient = await getAuthInsforge();
+      const { error: googleError } = await authClient.auth.signInWithOAuth("google", {
         redirectTo: `${window.location.origin}/auth`,
       });
       if (googleError) throw googleError;
@@ -368,7 +438,7 @@ function AuthPage() {
     },
     signup: {
       heading: "Create an Account",
-      description: "Join Aronnoo Store for a more personal shopping experience.",
+      description: "Create an account to manage your orders and wishlist.",
       submit: "Sign Up",
     },
     verify: {
@@ -402,22 +472,22 @@ function AuthPage() {
         <div className="absolute inset-0 z-10 bg-black/20" />
         <img
           src="/assets/hero-products.webp"
-          alt="Premium Aronnoo products"
+          alt=""
           loading="eager"
           decoding="async"
           className="absolute inset-0 h-full w-full object-cover"
         />
         <div className="absolute inset-0 z-20 flex flex-col justify-end p-12 text-cream">
-          <h1 className="mb-4 font-display text-5xl">Elevate your everyday.</h1>
+          <p className="mb-4 font-display text-5xl">Manage your store account.</p>
           <p className="max-w-md text-lg text-cream/80">
-            Join Aronnoo Store for exclusive access to premium lifestyle products, curated for you.
+            Sign in to manage your orders and wishlist, or create an account to get started.
           </p>
         </div>
       </div>
 
-      <main className="flex w-full items-center justify-center px-4 py-10 sm:px-8 lg:w-1/2 lg:p-16">
+      <div className="flex w-full items-center justify-center px-4 py-10 sm:px-8 lg:w-1/2 lg:p-16">
         <div className="w-full max-w-md">
-          <h2 className="mb-2 font-display text-3xl font-semibold text-ink">{copy.heading}</h2>
+          <h1 className="mb-2 font-display text-3xl font-semibold text-ink">{copy.heading}</h1>
           <p className="mb-7 text-sm text-mute">{copy.description}</p>
 
           {error && (
@@ -442,7 +512,12 @@ function AuthPage() {
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className="flex flex-col gap-4" aria-busy={loading}>
+          <form
+            onSubmit={handleValidatedSubmit(submitAuth)}
+            className="flex flex-col gap-4"
+            aria-busy={loading}
+            noValidate
+          >
             {mode === "signup" && (
               <div>
                 <label htmlFor="auth-name" className="mb-1.5 block text-sm font-medium text-ink">
@@ -450,18 +525,23 @@ function AuthPage() {
                 </label>
                 <input
                   id="auth-name"
-                  name="name"
                   type="text"
                   required
                   minLength={2}
                   maxLength={100}
                   autoComplete="name"
-                  value={name}
-                  onChange={(event) => setName(event.target.value)}
+                  {...register("name")}
                   disabled={loading}
+                  aria-invalid={Boolean(errors.name)}
+                  aria-describedby={errors.name ? "auth-name-error" : undefined}
                   className="min-h-12 w-full rounded-xl border border-border bg-white px-4 py-3 text-base text-ink transition focus:border-gold focus:outline-none focus:ring-2 focus:ring-gold/40 disabled:cursor-not-allowed disabled:opacity-60"
                   placeholder="Your full name"
                 />
+                {errors.name?.message && (
+                  <p id="auth-name-error" role="alert" className="mt-1.5 text-sm text-red-700">
+                    {errors.name.message}
+                  </p>
+                )}
               </div>
             )}
 
@@ -471,20 +551,26 @@ function AuthPage() {
               </label>
               <input
                 id="auth-email"
-                name="email"
                 type="email"
                 required
                 maxLength={254}
                 autoComplete="email"
                 autoCapitalize="none"
                 spellCheck={false}
-                value={email}
-                onChange={(event) => setEmail(event.target.value)}
+                {...register("email")}
                 disabled={loading}
-                aria-describedby={error ? "customer-auth-error" : undefined}
+                aria-invalid={Boolean(errors.email)}
+                aria-describedby={
+                  errors.email ? "auth-email-error" : error ? "customer-auth-error" : undefined
+                }
                 className="min-h-12 w-full rounded-xl border border-border bg-white px-4 py-3 text-base text-ink transition focus:border-gold focus:outline-none focus:ring-2 focus:ring-gold/40 disabled:cursor-not-allowed disabled:opacity-60"
                 placeholder="you@example.com"
               />
+              {errors.email?.message && (
+                <p id="auth-email-error" role="alert" className="mt-1.5 text-sm text-red-700">
+                  {errors.email.message}
+                </p>
+              )}
             </div>
 
             {showOtp && (
@@ -494,19 +580,24 @@ function AuthPage() {
                 </label>
                 <input
                   id="auth-code"
-                  name="code"
                   type="text"
                   required
                   inputMode="numeric"
                   autoComplete="one-time-code"
                   pattern="[0-9]{6}"
                   maxLength={6}
-                  value={otp}
-                  onChange={(event) => setOtp(event.target.value.replace(/\D/g, "").slice(0, 6))}
+                  {...register("otp")}
                   disabled={loading}
+                  aria-invalid={Boolean(errors.otp)}
+                  aria-describedby={errors.otp ? "auth-code-error" : undefined}
                   className="min-h-12 w-full rounded-xl border border-border bg-white px-4 py-3 text-center text-lg text-ink focus:border-gold focus:outline-none focus:ring-2 focus:ring-gold/40 disabled:cursor-not-allowed disabled:opacity-60"
                   placeholder="000000"
                 />
+                {errors.otp?.message && (
+                  <p id="auth-code-error" role="alert" className="mt-1.5 text-sm text-red-700">
+                    {errors.otp.message}
+                  </p>
+                )}
               </div>
             )}
 
@@ -528,19 +619,29 @@ function AuthPage() {
                 </div>
                 <input
                   id="auth-password"
-                  name="password"
                   type="password"
                   required
                   minLength={mode === "signin" ? undefined : authConfig.passwordMinLength}
                   maxLength={128}
                   autoComplete={mode === "signin" ? "current-password" : "new-password"}
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
+                  {...register("password")}
                   disabled={loading}
-                  aria-describedby={error ? "customer-auth-error" : undefined}
+                  aria-invalid={Boolean(errors.password)}
+                  aria-describedby={
+                    errors.password
+                      ? "auth-password-error"
+                      : error
+                        ? "customer-auth-error"
+                        : undefined
+                  }
                   className="min-h-12 w-full rounded-xl border border-border bg-white px-4 py-3 text-base text-ink transition focus:border-gold focus:outline-none focus:ring-2 focus:ring-gold/40 disabled:cursor-not-allowed disabled:opacity-60"
                   placeholder={mode === "reset" ? "Enter a new password" : "Enter your password"}
                 />
+                {errors.password?.message && (
+                  <p id="auth-password-error" role="alert" className="mt-1.5 text-sm text-red-700">
+                    {errors.password.message}
+                  </p>
+                )}
                 {(mode === "signup" || mode === "reset") && (
                   <p className="mt-1.5 text-xs text-mute">
                     Use at least {authConfig.passwordMinLength} characters.
@@ -559,26 +660,38 @@ function AuthPage() {
                 </label>
                 <input
                   id="auth-confirm-password"
-                  name="confirmPassword"
                   type="password"
                   required
                   minLength={authConfig.passwordMinLength}
                   maxLength={128}
                   autoComplete="new-password"
-                  value={confirmPassword}
-                  onChange={(event) => setConfirmPassword(event.target.value)}
+                  {...register("confirmPassword")}
                   disabled={loading}
+                  aria-invalid={Boolean(errors.confirmPassword)}
+                  aria-describedby={
+                    errors.confirmPassword ? "auth-confirm-password-error" : undefined
+                  }
                   className="min-h-12 w-full rounded-xl border border-border bg-white px-4 py-3 text-base text-ink transition focus:border-gold focus:outline-none focus:ring-2 focus:ring-gold/40 disabled:cursor-not-allowed disabled:opacity-60"
                   placeholder="Confirm your password"
                 />
+                {errors.confirmPassword?.message && (
+                  <p
+                    id="auth-confirm-password-error"
+                    role="alert"
+                    className="mt-1.5 text-sm text-red-700"
+                  >
+                    {errors.confirmPassword.message}
+                  </p>
+                )}
               </div>
             )}
 
             <button
               type="submit"
               disabled={loading}
-              className="mt-2 min-h-12 w-full rounded-full bg-cocoa-deep px-6 py-3.5 text-sm font-semibold text-cream shadow-md transition hover:bg-cocoa focus:outline-none focus:ring-2 focus:ring-gold focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+              className="mt-2 inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-full bg-cocoa-deep px-6 py-3.5 text-sm font-semibold text-cream shadow-md transition hover:bg-cocoa focus:outline-none focus:ring-2 focus:ring-gold focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
             >
+              {loading && <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />}
               {loading ? "Please wait..." : copy.submit}
             </button>
           </form>
@@ -654,7 +767,7 @@ function AuthPage() {
             </button>
           )}
         </div>
-      </main>
+      </div>
     </div>
   );
 }

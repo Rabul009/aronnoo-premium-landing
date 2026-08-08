@@ -3,7 +3,7 @@ import { basename, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 
 const fileArg = process.argv[2];
-if (!fileArg || !/^\d{14}_[a-z0-9-]+\.sql$/.test(basename(fileArg))) {
+if (!fileArg || !/^\d{14}_[a-z0-9_-]+\.sql$/.test(basename(fileArg))) {
   throw new Error("Pass one valid migration filename.");
 }
 
@@ -117,7 +117,9 @@ function resolveCliEntry() {
     throw new Error("InsForge CLI cache was not found. Run npx @insforge/cli current first.");
   }
   const candidates = readdirSync(cacheRoot)
-    .map((entry) => resolve(cacheRoot, entry, "node_modules", "@insforge", "cli", "dist", "index.js"))
+    .map((entry) =>
+      resolve(cacheRoot, entry, "node_modules", "@insforge", "cli", "dist", "index.js"),
+    )
     .filter((entry) => existsSync(entry))
     .sort((left, right) => statSync(right).mtimeMs - statSync(left).mtimeMs);
   if (!candidates[0]) throw new Error("InsForge CLI entry point was not found.");

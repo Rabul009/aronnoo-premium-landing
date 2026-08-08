@@ -8,10 +8,11 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { insforge } from "./insforge";
 import { useWishlistStore } from "../store/wishlistStore";
 import { useCartStore } from "../store/cartStore";
 import { clearAdminSession } from "./admin-auth.server";
+import { clientLogger } from "./logger";
+import { getSessionUser } from "./session.server";
 
 export type UserRole = "admin" | "customer";
 
@@ -36,6 +37,8 @@ const AuthContext = createContext<AuthContextType>({
   refreshUser: async () => {},
 });
 
+const AUTH_SYNC_KEY = "aronnoo-auth-sync";
+
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string) {
   let timeoutId: ReturnType<typeof setTimeout>;
   const timeout = new Promise<T>((_, reject) => {
@@ -45,77 +48,36 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timeoutId));
 }
 
-export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState(true);
+export function AuthProvider({
+  children,
+  initialUser = null,
+}: {
+  children: React.ReactNode;
+  initialUser?: User | null;
+}) {
+  const [user, setUser] = useState<User | null>(initialUser);
+  const [loading, setLoading] = useState(false);
   const refreshPromiseRef = useRef<Promise<void> | null>(null);
+  const lastSilentRefreshRef = useRef(0);
 
   const resolveUser = useCallback(async () => {
-    const { data, error } = await withTimeout(
-      insforge.auth.getCurrentUser(),
-      8_000,
-      "Auth session lookup",
-    );
-    if (error || !data?.user) {
-      setUser(null);
-      return;
-    }
-
-    const [adminResult, userResult] = await Promise.allSettled([
-      withTimeout(
-        insforge.database
-          .from("admins")
-          .select("user_id")
-          .eq("user_id", data.user.id)
-          .single() as unknown as Promise<{ data: { user_id: string } | null; error: unknown }>,
-        5_000,
-        "Admin role lookup",
-      ),
-      withTimeout(
-        insforge.database
-          .from("users")
-          .select("name")
-          .eq("id", data.user.id)
-          .single() as unknown as Promise<{ data: { name: string } | null; error: unknown }>,
-        5_000,
-        "User profile lookup",
-      ),
-    ]);
-
-    const adminData = adminResult.status === "fulfilled" ? adminResult.value.data : null;
-    let userData = userResult.status === "fulfilled" ? userResult.value.data : null;
-    const profileName = data.user.profile?.name?.trim() || "";
-
-    if (!userData) {
-      const { error: profileError } = await insforge.database.from("users").insert([
-        {
-          id: data.user.id,
-          email: data.user.email,
-          name: profileName,
-          role: "customer",
-        },
-      ]);
-      if (!profileError) userData = { name: profileName };
-    }
-
-    setUser({
-      id: data.user.id,
-      email: data.user.email,
-      name: userData?.name || profileName,
-      role: adminData ? "admin" : "customer",
-    });
+    const result = await withTimeout(getSessionUser(), 8_000, "Session lookup");
+    setUser(result.success ? result.user : null);
   }, []);
 
   const refreshUser = useCallback(async () => {
     const activeRefresh = refreshPromiseRef.current;
-    if (activeRefresh) await activeRefresh.catch(() => undefined);
+    if (activeRefresh) {
+      await activeRefresh.catch(() => undefined);
+      return;
+    }
 
     const refresh = (async () => {
       setLoading(true);
       try {
         await resolveUser();
       } catch {
-        console.error("Failed to refresh the authenticated session.");
+        clientLogger.error("auth.session_refresh_failed");
         setUser(null);
       } finally {
         setLoading(false);
@@ -131,19 +93,50 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [resolveUser]);
 
   useEffect(() => {
-    void refreshUser();
-  }, [refreshUser]);
+    const refreshSilently = () => {
+      const now = Date.now();
+      if (
+        document.visibilityState === "visible" &&
+        user &&
+        now - lastSilentRefreshRef.current >= 30_000
+      ) {
+        lastSilentRefreshRef.current = now;
+        void resolveUser().catch(() => setUser(null));
+      }
+    };
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === AUTH_SYNC_KEY) refreshSilently();
+    };
+    const channel =
+      typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel(AUTH_SYNC_KEY);
+    channel?.addEventListener("message", refreshSilently);
+    window.addEventListener("focus", refreshSilently, { passive: true });
+    window.addEventListener("storage", handleStorage);
+    document.addEventListener("visibilitychange", refreshSilently, { passive: true });
+    return () => {
+      channel?.removeEventListener("message", refreshSilently);
+      channel?.close();
+      window.removeEventListener("focus", refreshSilently);
+      window.removeEventListener("storage", handleStorage);
+      document.removeEventListener("visibilitychange", refreshSilently);
+    };
+  }, [resolveUser, user]);
 
   useEffect(() => {
-    if (user) void useWishlistStore.getState().fetchWishlist(user.id);
+    if (user?.role === "customer") void useWishlistStore.getState().fetchWishlist(user.id);
   }, [user]);
 
   const signOut = useCallback(async () => {
     await clearAdminSession().catch(() => undefined);
-    await insforge.auth.signOut();
     setUser(null);
     useWishlistStore.getState().setWishlist([]);
     useCartStore.getState().clearCart();
+    const timestamp = String(Date.now());
+    localStorage.setItem(AUTH_SYNC_KEY, timestamp);
+    const channel =
+      typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel(AUTH_SYNC_KEY);
+    channel?.postMessage({ type: "signed-out", timestamp });
+    channel?.close();
   }, []);
 
   const value = useMemo(

@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState, useCallback } from "react";
-import { getClientAccessToken } from "../../lib/insforge";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { clientLogger } from "../../lib/logger";
 import {
   Loader2,
   Save,
@@ -21,11 +22,14 @@ import {
   Zap,
 } from "lucide-react";
 import { saveMetaSettings, sendCapiEvent } from "../../lib/capi.server";
-import { getAdminStoreSettings, saveStoreSettings } from "../../lib/settings.server";
+import { saveStoreSettings } from "../../lib/settings.server";
+import { adminSettingsQueryOptions } from "../../lib/adminQueryOptions";
 import { getErrorMessage } from "../../lib/utils";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/admin/settings")({
+  head: () => ({ meta: [{ title: "Settings | Store Admin" }] }),
+  loader: ({ context }) => context.queryClient.ensureQueryData(adminSettingsQueryOptions()),
   component: AdminSettings,
 });
 
@@ -36,6 +40,15 @@ type StoreSettings = {
   store_name: string;
   contact_email: string;
   contact_phone: string;
+  contact_address: string;
+  facebook_url: string;
+  instagram_url: string;
+  youtube_url: string;
+  return_policy_enabled: boolean;
+  return_window_days: number | null;
+  privacy_policy_url: string;
+  terms_url: string;
+  shipping_info_url: string;
   currency: string;
   maintenance_mode: boolean;
   theme: string;
@@ -56,6 +69,15 @@ const defaultSettings: StoreSettings = {
   store_name: "",
   contact_email: "",
   contact_phone: "",
+  contact_address: "",
+  facebook_url: "",
+  instagram_url: "",
+  youtube_url: "",
+  return_policy_enabled: false,
+  return_window_days: null,
+  privacy_policy_url: "",
+  terms_url: "",
+  shipping_info_url: "",
   currency: "BDT",
   maintenance_mode: false,
   theme: "light",
@@ -71,10 +93,6 @@ const defaultSettings: StoreSettings = {
   tracking_body_code: "",
   tracking_enabled: false,
 };
-
-// ── PERFORMANCE: Global cache for admin settings ──
-let _cachedAdminSettings: StoreSettings | null = null;
-let _cachedCapiTokenInput: string = "";
 
 // ── Helper: Parse comma-separated pixel IDs into array ──
 function parsePixelIds(raw: string | null | undefined): string[] {
@@ -96,35 +114,40 @@ function extractPixelIdFromSnippet(snippet: string): string | null {
 function Toggle({
   checked,
   onChange,
+  label,
   size = "sm",
 }: {
   checked: boolean;
   onChange: (val: boolean) => void;
+  label: string;
   size?: "sm" | "lg";
 }) {
   const dims = size === "lg" ? "w-12 h-6 after:h-5 after:w-5" : "w-11 h-6 after:h-5 after:w-5";
   return (
-    <div className="relative shrink-0">
-      <input
-        type="checkbox"
-        className="sr-only peer"
-        checked={checked}
-        onChange={(e) => onChange(e.target.checked)}
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      onClick={() => onChange(!checked)}
+      className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-gold focus-visible:ring-offset-2"
+    >
+      <span
+        aria-hidden="true"
+        className={`${dims} relative rounded-full transition-colors after:absolute after:left-[2px] after:top-[2px] after:rounded-full after:border after:border-gray-300 after:bg-white after:content-[''] after:transition-transform ${checked ? "bg-gold after:translate-x-full after:border-white" : "bg-slate-300"}`}
       />
-      <div
-        className={`${dims} bg-slate-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:transition-all peer-checked:bg-gold cursor-pointer`}
-      />
-    </div>
+    </button>
   );
 }
 
 function AdminSettings() {
-  const [loading, setLoading] = useState(!_cachedAdminSettings);
-  const [saving, setSaving] = useState(false);
-  const [settings, setSettings] = useState<StoreSettings | null>(_cachedAdminSettings);
+  const queryClient = useQueryClient();
+  const { data, isLoading } = useQuery(adminSettingsQueryOptions());
+
+  const [settings, setSettings] = useState<StoreSettings | null>(null);
   const [hasChanges, setHasChanges] = useState(false);
   const [testingConnection, setTestingConnection] = useState(false);
-  const [capiTokenInput, setCapiTokenInput] = useState(_cachedCapiTokenInput);
+  const [capiTokenInput, setCapiTokenInput] = useState("");
   const [isTokenModified, setIsTokenModified] = useState(false);
 
   // Multi-pixel state
@@ -133,43 +156,27 @@ function AdminSettings() {
   const [pasteSnippet, setPasteSnippet] = useState("");
 
   useEffect(() => {
-    fetchSettings();
-  }, []);
-
-  // Sync pixelIds array from settings
-  useEffect(() => {
-    if (settings?.meta_pixel_id !== undefined) {
-      setPixelIds(parsePixelIds(settings.meta_pixel_id));
+    if (settings === null && data) {
+      if (data.success && data.settings) {
+        const adjustedData = {
+          ...data.settings,
+          meta_capi_token: data.settings.meta_capi_token ? TOKEN_MASK : "",
+        };
+        // eslint-disable-next-line react-hooks/set-state-in-effect
+        setSettings(adjustedData);
+        setPixelIds(parsePixelIds(adjustedData.meta_pixel_id));
+        const tokenInput = data.settings.meta_capi_token ? TOKEN_MASK : "";
+        setCapiTokenInput(tokenInput);
+        setIsTokenModified(false);
+      } else if (data.success) {
+        setSettings(defaultSettings);
+        setCapiTokenInput("");
+        setIsTokenModified(true);
+      } else {
+        toast.error(data.error || "Settings could not be loaded.");
+      }
     }
-  }, [settings?.meta_pixel_id]);
-
-  async function fetchSettings(isBackground = false) {
-    if (!isBackground && !_cachedAdminSettings) setLoading(true);
-    const result = await getAdminStoreSettings({
-      data: { authToken: getClientAccessToken() },
-    });
-    const data = result.success ? result.settings : null;
-
-    if (data) {
-      const adjustedData = {
-        ...data,
-        meta_capi_token: data.meta_capi_token ? TOKEN_MASK : "",
-      };
-      _cachedAdminSettings = adjustedData;
-      setSettings(adjustedData);
-      const tokenInput = data.meta_capi_token ? TOKEN_MASK : "";
-      _cachedCapiTokenInput = tokenInput;
-      setCapiTokenInput(tokenInput);
-      setIsTokenModified(false);
-    } else if (result.success) {
-      setSettings(defaultSettings);
-      setCapiTokenInput("");
-      setIsTokenModified(true);
-    } else {
-      toast.error(result.error || "Settings could not be loaded.");
-    }
-    if (!isBackground) setLoading(false);
-  }
+  }, [data, settings]);
 
   async function handleTestConnection() {
     setTestingConnection(true);
@@ -201,7 +208,7 @@ function AdminSettings() {
     setTestingConnection(false);
   }
 
-  const handleChange = useCallback((field: string, value: string | boolean | number) => {
+  const handleChange = useCallback((field: string, value: string | boolean | number | null) => {
     setSettings((prev) => (prev ? { ...prev, [field]: value } : null));
     setHasChanges(true);
   }, []);
@@ -282,20 +289,25 @@ function AdminSettings() {
     }
   }, [pasteSnippet, pixelIds, addPixelId]);
 
-  async function handleSave(e?: React.FormEvent) {
-    if (e) e.preventDefault();
-    if (!settings) return;
-    setSaving(true);
-    try {
-      const authToken = getClientAccessToken();
+  const mutation = useMutation({
+    mutationFn: async () => {
+      if (!settings) throw new Error("No settings to save");
       const storeResult = await saveStoreSettings({
         data: {
-          authToken,
           settings: {
             id: settings.id,
             store_name: settings.store_name,
             contact_email: settings.contact_email,
             contact_phone: settings.contact_phone,
+            contact_address: settings.contact_address,
+            facebook_url: settings.facebook_url,
+            instagram_url: settings.instagram_url,
+            youtube_url: settings.youtube_url,
+            return_policy_enabled: settings.return_policy_enabled,
+            return_window_days: settings.return_window_days,
+            privacy_policy_url: settings.privacy_policy_url,
+            terms_url: settings.terms_url,
+            shipping_info_url: settings.shipping_info_url,
             currency: settings.currency,
             maintenance_mode: settings.maintenance_mode,
             theme: settings.theme,
@@ -311,14 +323,9 @@ function AdminSettings() {
         throw new Error(storeResult.error || "Settings could not be saved.");
       }
 
-      if (storeResult.settings?.id && !settings.id) {
-        setSettings((prev) => (prev ? { ...prev, id: storeResult.settings.id } : prev));
-      }
-
       // Save Meta Settings via Server Function
       const metaResult = await saveMetaSettings({
         data: {
-          authToken,
           pixelEnabled: settings.meta_pixel_enabled || false,
           pixelId: settings.meta_pixel_id || "",
           capiEnabled: settings.meta_capi_enabled || false,
@@ -332,37 +339,85 @@ function AdminSettings() {
         throw new Error(metaResult.error || "Meta settings could not be saved.");
       }
 
-      if (isTokenModified) {
-        if (settings.meta_capi_token) {
-          setCapiTokenInput(TOKEN_MASK);
-          setIsTokenModified(false);
-          setSettings((prev) => (prev ? { ...prev, meta_capi_token: TOKEN_MASK } : null));
-        } else {
-          setCapiTokenInput("");
-          setIsTokenModified(false);
-          setSettings((prev) => (prev ? { ...prev, meta_capi_token: "" } : null));
+      return storeResult.settings?.id;
+    },
+    onSuccess: (newId) => {
+      queryClient.invalidateQueries({ queryKey: ["admin", "settings"] });
+
+      setSettings((prev) => {
+        if (!prev) return prev;
+        const updated = { ...prev };
+        if (newId && !prev.id) {
+          updated.id = newId;
         }
-      }
+        if (isTokenModified) {
+          if (updated.meta_capi_token) {
+            setCapiTokenInput(TOKEN_MASK);
+            setIsTokenModified(false);
+            updated.meta_capi_token = TOKEN_MASK;
+          } else {
+            setCapiTokenInput("");
+            setIsTokenModified(false);
+            updated.meta_capi_token = "";
+          }
+        }
+        return updated;
+      });
 
       setHasChanges(false);
       toast.success("Settings saved successfully!", {
         description: "All changes have been applied.",
       });
-    } catch (err) {
-      console.error("Failed to save store settings");
+    },
+    onError: (err) => {
+      clientLogger.error("admin.settings_save_failed", err);
       toast.error("Failed to save settings", {
         description: getErrorMessage(err, "Please try again."),
       });
-    }
-    setSaving(false);
+    },
+  });
+
+  async function handleSave(e?: React.FormEvent) {
+    if (e) e.preventDefault();
+    if (!settings) return;
+    mutation.mutate();
   }
 
-  if (loading) {
+  if (isLoading || !settings) {
     return (
-      <div className="flex h-[80vh] items-center justify-center">
-        <div className="flex flex-col items-center gap-4">
-          <Loader2 className="h-10 w-10 animate-spin text-gold" />
-          <p className="text-sm font-medium text-mute animate-pulse">Loading settings...</p>
+      <div className="max-w-4xl mx-auto pb-12 relative animate-pulse">
+        <div className="mb-8 space-y-2">
+          <div className="h-8 w-48 bg-slate-200 rounded-lg"></div>
+          <div className="h-4 w-72 bg-slate-100 rounded-lg"></div>
+        </div>
+
+        <div className="space-y-8">
+          {[1, 2, 3, 4].map((i) => (
+            <div
+              key={i}
+              className="bg-white rounded-3xl shadow-sm border border-border/50 overflow-hidden"
+            >
+              <div className="p-6 border-b border-border/50 bg-slate-50/50 flex items-center gap-3">
+                <div className="h-10 w-10 rounded-xl bg-slate-200 shrink-0"></div>
+                <div className="space-y-2 w-full">
+                  <div className="h-5 w-40 bg-slate-200 rounded"></div>
+                  <div className="h-4 w-64 bg-slate-100 rounded"></div>
+                </div>
+              </div>
+              <div className="p-6 sm:p-8 space-y-6">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                  <div className="space-y-2">
+                    <div className="h-3 w-24 bg-slate-200 rounded"></div>
+                    <div className="h-11 w-full bg-slate-100 rounded-xl"></div>
+                  </div>
+                  <div className="space-y-2">
+                    <div className="h-3 w-32 bg-slate-200 rounded"></div>
+                    <div className="h-11 w-full bg-slate-100 rounded-xl"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ))}
         </div>
       </div>
     );
@@ -417,8 +472,6 @@ function AdminSettings() {
                     className="w-full rounded-xl border border-border pl-11 pr-10 py-3 text-sm focus:border-gold focus:ring-4 focus:ring-gold/10 outline-none appearance-none transition-all font-medium bg-white shadow-sm"
                   >
                     <option value="BDT">Bangladeshi Taka (৳)</option>
-                    <option value="USD">US Dollar ($)</option>
-                    <option value="EUR">Euro (€)</option>
                   </select>
                   <div className="absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none">
                     <svg
@@ -486,6 +539,109 @@ function AdminSettings() {
                 </div>
               </div>
             </div>
+            <div>
+              <label className="mb-2 block text-xs font-bold uppercase tracking-wider text-mute">
+                Public address
+              </label>
+              <textarea
+                rows={3}
+                value={settings?.contact_address || ""}
+                onChange={(event) => handleChange("contact_address", event.target.value)}
+                className="w-full rounded-xl border border-border px-4 py-3 text-sm outline-none focus:border-gold focus:ring-4 focus:ring-gold/10"
+                placeholder="Leave blank to hide the address"
+              />
+            </div>
+            <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
+              {(
+                [
+                  ["facebook_url", "Facebook URL"],
+                  ["instagram_url", "Instagram URL"],
+                  ["youtube_url", "YouTube URL"],
+                ] as const
+              ).map(([field, label]) => (
+                <div key={field}>
+                  <label className="mb-2 block text-xs font-bold uppercase tracking-wider text-mute">
+                    {label}
+                  </label>
+                  <input
+                    type="url"
+                    value={settings?.[field] || ""}
+                    onChange={(event) => handleChange(field, event.target.value)}
+                    className="min-h-11 w-full rounded-xl border border-border px-4 text-sm outline-none focus:border-gold focus:ring-4 focus:ring-gold/10"
+                    placeholder="https://"
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        <section className="overflow-hidden rounded-3xl border border-border/50 bg-white shadow-sm">
+          <div className="border-b border-border/50 bg-slate-50/50 p-6">
+            <h2 className="font-display text-lg font-semibold text-ink">
+              Policies and customer actions
+            </h2>
+            <p className="mt-1 text-sm text-mute">
+              Unset links and disabled policies stay hidden on the storefront.
+            </p>
+          </div>
+          <div className="space-y-6 p-6 sm:p-8">
+            <label className="flex cursor-pointer items-center justify-between gap-4 rounded-2xl border border-border p-4">
+              <span>
+                <span className="block font-bold text-ink">Enable return requests</span>
+                <span className="mt-1 block text-sm text-mute">
+                  Customers may request review of eligible delivered orders.
+                </span>
+              </span>
+              <Toggle
+                label="Enable return requests"
+                checked={settings?.return_policy_enabled || false}
+                onChange={(value) => handleChange("return_policy_enabled", value)}
+                size="lg"
+              />
+            </label>
+            {settings?.return_policy_enabled && (
+              <div>
+                <label className="mb-2 block text-xs font-bold uppercase tracking-wider text-mute">
+                  Return window in days
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={365}
+                  value={settings.return_window_days || ""}
+                  onChange={(event) =>
+                    handleChange(
+                      "return_window_days",
+                      event.target.value ? Number(event.target.value) : null,
+                    )
+                  }
+                  className="min-h-11 w-full rounded-xl border border-border px-4 text-sm outline-none focus:border-gold focus:ring-4 focus:ring-gold/10"
+                />
+              </div>
+            )}
+            <div className="grid gap-6 md:grid-cols-3">
+              {(
+                [
+                  ["privacy_policy_url", "Privacy policy URL"],
+                  ["terms_url", "Terms URL"],
+                  ["shipping_info_url", "Shipping information URL"],
+                ] as const
+              ).map(([field, label]) => (
+                <div key={field}>
+                  <label className="mb-2 block text-xs font-bold uppercase tracking-wider text-mute">
+                    {label}
+                  </label>
+                  <input
+                    type="url"
+                    value={settings?.[field] || ""}
+                    onChange={(event) => handleChange(field, event.target.value)}
+                    className="min-h-11 w-full rounded-xl border border-border px-4 text-sm outline-none focus:border-gold focus:ring-4 focus:ring-gold/10"
+                    placeholder="https://"
+                  />
+                </div>
+              ))}
+            </div>
           </div>
         </section>
 
@@ -520,6 +676,7 @@ function AdminSettings() {
                 </div>
               </div>
               <Toggle
+                label="Enable maintenance mode"
                 checked={settings?.maintenance_mode || false}
                 onChange={(val) => handleChange("maintenance_mode", val)}
                 size="lg"
@@ -575,6 +732,7 @@ function AdminSettings() {
                   </div>
                 </div>
                 <Toggle
+                  label="Enable Meta Pixel"
                   checked={settings?.meta_pixel_enabled || false}
                   onChange={(val) => handleChange("meta_pixel_enabled", val)}
                 />
@@ -685,6 +843,7 @@ function AdminSettings() {
                   </div>
                 </div>
                 <Toggle
+                  label="Enable Meta Conversions API"
                   checked={settings?.meta_capi_enabled || false}
                   onChange={(val) => handleChange("meta_capi_enabled", val)}
                 />
@@ -741,6 +900,7 @@ function AdminSettings() {
                       </div>
                     </div>
                     <Toggle
+                      label="Enable advanced matching"
                       checked={settings?.meta_advanced_matching ?? true}
                       onChange={(val) => handleChange("meta_advanced_matching", val)}
                     />
@@ -754,6 +914,7 @@ function AdminSettings() {
                       </div>
                     </div>
                     <Toggle
+                      label="Enable Meta debug logging"
                       checked={settings?.meta_debug_logging || false}
                       onChange={(val) => handleChange("meta_debug_logging", val)}
                     />
@@ -807,11 +968,15 @@ function AdminSettings() {
           </div>
           <button
             onClick={() => handleSave()}
-            disabled={saving}
+            disabled={mutation.isPending}
             className="w-full sm:w-auto flex items-center justify-center gap-2 bg-cocoa-deep text-cream px-8 py-3 rounded-xl font-bold hover:bg-cocoa transition-all shadow-md active:scale-95 disabled:opacity-50 disabled:active:scale-100 min-h-[44px]"
           >
-            {saving ? <Loader2 className="h-5 w-5 animate-spin" /> : <Save className="h-5 w-5" />}
-            {saving ? "Saving..." : "Save Settings"}
+            {mutation.isPending ? (
+              <Loader2 className="h-5 w-5 animate-spin" />
+            ) : (
+              <Save className="h-5 w-5" />
+            )}
+            {mutation.isPending ? "Saving..." : "Save Settings"}
           </button>
         </div>
       </div>

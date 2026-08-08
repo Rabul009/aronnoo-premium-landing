@@ -2,8 +2,15 @@ import "./lib/error-capture";
 
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
-import { getOptionalServerEnv, isProductionRuntime } from "./lib/env.server";
-import { logServerError } from "./lib/security.server";
+import {
+  getOptionalServerEnv,
+  getPublicInsforgeConfig,
+  isProductionRuntime,
+} from "./lib/env.server";
+import { logServerError } from "./lib/validation.server";
+import { renderRobots, renderSitemap } from "./lib/seo.server";
+import { ALLOWED_TRACKING_HOSTS } from "./lib/trackingSanitizer";
+import { refreshAuth } from "@insforge/sdk/ssr";
 
 type ServerEntry = {
   fetch: (request: Request, env: unknown, ctx: unknown) => Promise<Response> | Response;
@@ -79,6 +86,7 @@ async function applySecurityHeaders(response: Response, request: Request, nonce:
   const insforgeSources = getCspOriginSources(
     getViteEnv("VITE_INSFORGE_URL") || (await getOptionalServerEnv("VITE_INSFORGE_URL")),
   );
+  const trackingSources = ALLOWED_TRACKING_HOSTS.map((host) => `https://${host}`);
 
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("X-Frame-Options", "DENY");
@@ -89,25 +97,11 @@ async function applySecurityHeaders(response: Response, request: Request, nonce:
     "'self'",
     "https://*.insforge.app",
     ...insforgeSources,
-    "https://graph.facebook.com",
-    "https://www.google-analytics.com",
-    "https://analytics.google.com",
-    "https://analytics.tiktok.com",
-    "https://bat.bing.com",
-    "https://*.clarity.ms",
+    "https://*.amazonaws.com",
+    ...trackingSources,
   ].join(" ");
 
-  const scriptSrc = [
-    "'self'",
-    `'nonce-${nonce}'`,
-    "https://connect.facebook.net",
-    "https://www.googletagmanager.com",
-    "https://www.google-analytics.com",
-    "https://analytics.tiktok.com",
-    "https://static.ads-twitter.com",
-    "https://bat.bing.com",
-    "https://www.clarity.ms",
-  ].join(" ");
+  const scriptSrc = ["'self'", `'nonce-${nonce}'`, ...trackingSources].join(" ");
 
   const imageSrc = [
     "'self'",
@@ -115,8 +109,7 @@ async function applySecurityHeaders(response: Response, request: Request, nonce:
     "blob:",
     "https:",
     ...insforgeSources.filter((source) => !source.startsWith("ws")),
-    "https://www.facebook.com",
-    "https://www.google-analytics.com",
+    ...trackingSources,
   ].join(" ");
 
   headers.set(
@@ -128,11 +121,11 @@ async function applySecurityHeaders(response: Response, request: Request, nonce:
       "font-src 'self' https://fonts.gstatic.com data:",
       `img-src ${imageSrc}`,
       `connect-src ${connectSrc}`,
-      "frame-src 'self' https://www.facebook.com https://www.googletagmanager.com",
+      `frame-src 'self' ${trackingSources.join(" ")}`,
       "object-src 'none'",
       "script-src-attr 'none'",
       "base-uri 'self'",
-      "form-action 'self'",
+      "form-action 'self' https://www.facebook.com",
       "frame-ancestors 'none'",
     ].join("; "),
   );
@@ -155,6 +148,70 @@ export default {
     requestWithNonce.headers.set("x-csp-nonce", nonce);
 
     try {
+      const pathname = new URL(request.url).pathname;
+      if (pathname === "/api/auth/refresh") {
+        if (request.method !== "POST") {
+          return await applySecurityHeaders(
+            new Response("Method not allowed", { status: 405, headers: { allow: "POST" } }),
+            request,
+            nonce,
+          );
+        }
+        const requestOrigin = new URL(request.url).origin;
+        const suppliedOrigin = request.headers.get("origin");
+        if (suppliedOrigin && suppliedOrigin !== requestOrigin) {
+          return await applySecurityHeaders(
+            new Response("Forbidden", { status: 403 }),
+            request,
+            nonce,
+          );
+        }
+        const { baseUrl, anonKey } = await getPublicInsforgeConfig();
+        const refreshed = await refreshAuth({
+          request,
+          baseUrl,
+          anonKey,
+          options: {
+            accessToken: {
+              httpOnly: false,
+              sameSite: "lax",
+              secure: isProductionRuntime(),
+              path: "/",
+            },
+            refreshToken: {
+              httpOnly: true,
+              sameSite: "lax",
+              secure: isProductionRuntime(),
+              path: "/",
+            },
+          },
+        });
+        return await applySecurityHeaders(refreshed.response, request, nonce);
+      }
+      if (pathname === "/sitemap.xml") {
+        const sitemap = await renderSitemap(request.url);
+        const response = sitemap
+          ? new Response(sitemap, {
+              headers: {
+                "content-type": "application/xml; charset=utf-8",
+                "cache-control": "public, max-age=300, stale-while-revalidate=3600",
+              },
+            })
+          : new Response("Sitemap origin is not configured.", { status: 503 });
+        return await applySecurityHeaders(response, request, nonce);
+      }
+      if (pathname === "/robots.txt") {
+        return await applySecurityHeaders(
+          new Response(await renderRobots(request.url), {
+            headers: {
+              "content-type": "text/plain; charset=utf-8",
+              "cache-control": "public, max-age=300",
+            },
+          }),
+          request,
+          nonce,
+        );
+      }
       const handler = await getServerEntry();
       const response = await handler.fetch(requestWithNonce, env, ctx);
       return await applySecurityHeaders(

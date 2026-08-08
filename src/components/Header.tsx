@@ -61,7 +61,12 @@ export function Header() {
         <div className="flex items-center gap-2 sm:gap-4 shrink-0">
           {user ? (
             <div className="hidden sm:flex items-center gap-4 text-sm font-medium">
-              <span className="opacity-80 max-w-[120px] truncate">{user.email}</span>
+              <Link
+                to="/account"
+                className="inline-flex min-h-11 max-w-[160px] items-center rounded-full px-3 transition hover:bg-cream/10 hover:text-cream"
+              >
+                <span className="truncate">My orders</span>
+              </Link>
               <button
                 onClick={signOut}
                 className="min-h-11 transition hover:text-cream border border-cream/30 px-4 rounded-full hover:bg-cream/10"
@@ -190,6 +195,13 @@ export function Header() {
                       {user.email}
                     </span>
                   </div>
+                  <Link
+                    to="/account"
+                    onClick={() => setOpen(false)}
+                    className="mb-3 flex min-h-11 w-full items-center justify-center rounded-xl border border-cocoa-deep px-4 text-sm font-semibold text-cocoa-deep"
+                  >
+                    My orders
+                  </Link>
                   <button
                     onClick={() => {
                       signOut();

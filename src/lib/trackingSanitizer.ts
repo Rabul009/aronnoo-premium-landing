@@ -1,4 +1,4 @@
-const ALLOWED_TRACKING_HOSTS = [
+export const ALLOWED_TRACKING_HOSTS = [
   "connect.facebook.net",
   "facebook.com",
   "www.facebook.com",
@@ -15,6 +15,12 @@ const ALLOWED_TRACKING_HOSTS = [
   "www.clarity.ms",
   "clarity.ms",
 ];
+
+export type TrackingResource = {
+  tag: "script" | "iframe" | "img";
+  src: string;
+  placement: "head" | "body-start" | "body-end";
+};
 
 const MAX_TRACKING_SNIPPET_LENGTH = 20_000;
 
@@ -68,13 +74,59 @@ export function sanitizeTrackingSnippet(code: string | null | undefined) {
     if (sanitized) allowedParts.push(sanitized);
   }
 
-  const noscriptPattern = /<noscript\b[^>]*>([\s\S]*?)<\/noscript>/gi;
-  for (const match of trimmed.matchAll(noscriptPattern)) {
-    const inner = sanitizeTrackingSnippet(match[1]);
-    if (inner) allowedParts.push(`<noscript>${inner}</noscript>`);
-  }
-
   return allowedParts.join("\n");
+}
+
+export function normalizeTrackingResources(
+  snippets: Array<{
+    code: string | null | undefined;
+    placement: TrackingResource["placement"];
+  }>,
+) {
+  const resources = new Map<string, TrackingResource>();
+  for (const { code, placement } of snippets) {
+    const input = (code || "").trim().slice(0, MAX_TRACKING_SNIPPET_LENGTH);
+    const tagPattern = /<(script|iframe|img)\b[^>]*>(?:<\/script>)?/gi;
+    for (const match of input.matchAll(tagPattern)) {
+      const tag = match[1].toLowerCase() as TrackingResource["tag"];
+      const src = extractAttr(match[0], "src");
+      if (!src || !isAllowedTrackingUrl(src)) continue;
+      const resource = { tag, src: new URL(src).toString(), placement };
+      resources.set(`${resource.tag}:${resource.src}:${resource.placement}`, resource);
+    }
+  }
+  return [...resources.values()].slice(0, 20);
+}
+
+export function appendTrackingResources(resources: TrackingResource[]) {
+  for (const resource of resources) {
+    if (!isAllowedTrackingUrl(resource.src)) continue;
+    const key = `${resource.tag}:${resource.src}:${resource.placement}`;
+    if (document.querySelector(`[data-aronnoo-tracking-resource="${CSS.escape(key)}"]`)) continue;
+    const target = resource.placement === "head" ? document.head : document.body;
+    const node = document.createElement(resource.tag);
+    node.dataset.aronnooTrackingResource = key;
+    if (node instanceof HTMLScriptElement) {
+      node.async = true;
+      node.src = resource.src;
+    } else if (node instanceof HTMLIFrameElement) {
+      node.src = resource.src;
+      node.width = "1";
+      node.height = "1";
+      node.style.display = "none";
+      node.loading = "lazy";
+      node.referrerPolicy = "no-referrer-when-downgrade";
+    } else if (node instanceof HTMLImageElement) {
+      node.src = resource.src;
+      node.width = 1;
+      node.height = 1;
+      node.alt = "";
+      node.style.display = "none";
+      node.referrerPolicy = "no-referrer-when-downgrade";
+    }
+    if (resource.placement === "body-start") target.prepend(node);
+    else target.append(node);
+  }
 }
 
 export function trackingSnippetWasChanged(original: string | null | undefined) {

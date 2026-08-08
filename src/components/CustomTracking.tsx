@@ -1,46 +1,20 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { useRouterState } from "@tanstack/react-router";
-import { getPublicStoreSettings } from "../lib/settings.server";
-import { appendSanitizedTrackingSnippet } from "../lib/trackingSanitizer";
+import { clientLogger } from "../lib/logger";
+import { appendTrackingResources } from "../lib/trackingSanitizer";
+import { useMarketingConsent } from "../lib/consent";
+import type { PublicStoreSettings } from "../lib/settings.server";
 
-let _cachedSettings: {
-  tracking_enabled: boolean;
-  tracking_header_code: string | null;
-  tracking_body_code: string | null;
-  tracking_footer_code: string | null;
-} | null = null;
-
-export function CustomTracking() {
+export function CustomTracking({ settings }: { settings: PublicStoreSettings }) {
   const routerState = useRouterState();
-  const [settings, setSettings] = useState(_cachedSettings);
-  const [isLoaded, setIsLoaded] = useState(!!_cachedSettings);
+  const { choice } = useMarketingConsent();
 
   // Determine if we are on an admin route
   const isAdminRoute = routerState.location.pathname.startsWith("/admin");
 
   useEffect(() => {
-    async function fetchTrackingSettings() {
-      if (_cachedSettings) return;
-
-      try {
-        const data = await getPublicStoreSettings();
-        if (data) {
-          _cachedSettings = data as NonNullable<typeof _cachedSettings>;
-          setSettings(_cachedSettings);
-        }
-      } catch {
-        console.error("Failed to fetch tracking settings");
-      } finally {
-        setIsLoaded(true);
-      }
-    }
-
-    fetchTrackingSettings();
-  }, []);
-
-  useEffect(() => {
     // Only inject if loaded, enabled, and NOT on an admin route
-    if (!isLoaded || !settings?.tracking_enabled || isAdminRoute) return;
+    if (choice !== "granted" || !settings.tracking_enabled || isAdminRoute) return;
 
     // Track the injected elements so we can clean them up if needed
     // Note: Usually we don't want to clean up pixels on route changes in SPAs,
@@ -49,13 +23,11 @@ export function CustomTracking() {
     (window as unknown as Record<string, unknown>)._customTrackingInjected = true;
 
     try {
-      appendSanitizedTrackingSnippet(settings.tracking_header_code, document.head);
-      appendSanitizedTrackingSnippet(settings.tracking_body_code, document.body, "start");
-      appendSanitizedTrackingSnippet(settings.tracking_footer_code, document.body);
+      appendTrackingResources(settings.tracking_resources || []);
     } catch {
-      console.error("Failed to inject sanitized tracking snippets");
+      clientLogger.error("tracking.resource_injection_failed");
     }
-  }, [isLoaded, settings, isAdminRoute]);
+  }, [choice, settings, isAdminRoute]);
 
   // This component doesn't render anything visible
   return null;

@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
-import { Heart, ShoppingCart } from "lucide-react";
+import { Heart, Loader2, ShoppingCart } from "lucide-react";
+import { memo, useState } from "react";
 import { Product } from "../types";
 import { useWishlistStore } from "../store/wishlistStore";
 import { useCartStore } from "../store/cartStore";
@@ -7,52 +8,81 @@ import { useAuth } from "../lib/auth";
 import { getPrimaryImage } from "../lib/imageUtils";
 import { trackEvent } from "../lib/tracking";
 import { toast } from "sonner";
-
-export function Stars({ rating }: { rating: number }) {
-  return (
-    <div className="flex gap-0.5 text-gold">
-      {[...Array(5)].map((_, i) => (
-        <svg
-          key={i}
-          className={`h-2.5 w-2.5 sm:h-3.5 sm:w-3.5 ${i < rating ? "fill-current" : "fill-transparent stroke-current stroke-[1.5]"}`}
-          viewBox="0 0 24 24"
-        >
-          <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" />
-        </svg>
-      ))}
-    </div>
-  );
-}
+import { ResponsiveProductImage } from "./ResponsiveProductImage";
 
 const FALLBACK_IMAGE = "/assets/p-handbag.webp";
 
-export function ProductCard({ product }: { product: Product }) {
+function ProductCardComponent({ product }: { product: Product }) {
   const { user } = useAuth();
-  const { wishlistIds, toggleWishlist } = useWishlistStore();
+  const isWished = useWishlistStore((state) => state.wishlistIds.includes(product.id));
+  const toggleWishlist = useWishlistStore((state) => state.toggleWishlist);
   const addItem = useCartStore((state) => state.addItem);
+  const [wishlistPending, setWishlistPending] = useState(false);
 
-  const isWished = wishlistIds.includes(product.id);
   const imageUrl = getPrimaryImage(product);
+  const hasVerifiedSale =
+    product.compare_price != null && Number(product.compare_price) > Number(product.price);
+
+  async function handleWishlist(event: React.MouseEvent<HTMLButtonElement>) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (wishlistPending) return;
+    setWishlistPending(true);
+    try {
+      const result = await toggleWishlist(product.id, user?.id);
+      if (!result.success) {
+        toast.error("Wishlist could not be updated.");
+        return;
+      }
+      toast.success(result.acceptedDelta > 0 ? "Added to wishlist" : "Removed from wishlist");
+    } finally {
+      setWishlistPending(false);
+    }
+  }
+
+  function handleAddToCart(event: React.MouseEvent<HTMLButtonElement>) {
+    event.preventDefault();
+    event.stopPropagation();
+    const result = addItem(product);
+    if (!result.success || result.acceptedDelta <= 0) {
+      toast.error(
+        result.reason === "stock_limit"
+          ? "All available stock is already in your cart."
+          : "This product could not be added.",
+      );
+      return;
+    }
+    void trackEvent({
+      eventName: "AddToCart",
+      payload: {
+        content_ids: [product.id],
+        contents: [{ id: product.id, quantity: result.acceptedDelta }],
+        content_name: product.name,
+        content_category: product.category,
+        content_type: "product",
+        value: Number(product.price) * result.acceptedDelta,
+        currency: "BDT",
+      },
+    });
+    toast.success("Added to cart", { description: product.name });
+  }
 
   return (
     <div className="group relative flex flex-col justify-between overflow-hidden rounded-2xl sm:rounded-3xl bg-white transition-all duration-300 hover:shadow-xl hover:shadow-cocoa/5 border border-border/50 hover:border-gold/30">
       <button
-        onClick={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          toggleWishlist(product.id, user?.id);
-          if (isWished) {
-            toast.info("Removed from wishlist");
-          } else {
-            toast.success("Added to wishlist");
-          }
-        }}
+        onClick={handleWishlist}
+        disabled={wishlistPending}
         className="absolute right-2 top-2 sm:right-4 sm:top-4 z-20 grid h-11 w-11 place-items-center rounded-full bg-white/90 text-mute shadow-sm backdrop-blur transition-all duration-300 hover:scale-105 active:scale-95"
-        aria-label="Toggle Wishlist"
+        aria-label={isWished ? "Remove from wishlist" : "Add to wishlist"}
+        aria-pressed={isWished}
       >
-        <Heart
-          className={`h-3.5 w-3.5 sm:h-4 sm:w-4 transition-colors ${isWished ? "fill-gold text-gold" : "hover:text-cocoa"}`}
-        />
+        {wishlistPending ? (
+          <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
+        ) : (
+          <Heart
+            className={`h-3.5 w-3.5 sm:h-4 sm:w-4 transition-colors ${isWished ? "fill-gold text-gold" : "hover:text-cocoa"}`}
+          />
+        )}
       </button>
 
       {/* Product Image Area */}
@@ -63,14 +93,10 @@ export function ProductCard({ product }: { product: Product }) {
           className="block h-full w-full overflow-hidden rounded-xl sm:rounded-2xl focus-visible:outline-offset-[-3px]"
         >
           {imageUrl ? (
-            <img
+            <ResponsiveProductImage
               src={imageUrl}
               alt={product.name}
-              loading="lazy"
-              decoding="async"
-              onError={(e) => {
-                e.currentTarget.src = FALLBACK_IMAGE;
-              }}
+              fallbackSrc={FALLBACK_IMAGE}
               className="h-full w-full object-cover transition duration-700 group-hover:scale-110"
             />
           ) : (
@@ -78,9 +104,9 @@ export function ProductCard({ product }: { product: Product }) {
               No Image
             </div>
           )}
-          {product.badge && (
+          {hasVerifiedSale && (
             <span className="absolute left-2 top-2 sm:left-4 sm:top-4 z-10 rounded-full bg-gold px-2 py-1 sm:px-3 sm:py-1.5 text-[8px] sm:text-[10px] font-bold uppercase tracking-wider text-cocoa-deep shadow-sm">
-              {product.badge}
+              Sale
             </span>
           )}
 
@@ -95,16 +121,10 @@ export function ProductCard({ product }: { product: Product }) {
           <Link
             to={`/product/$id`}
             params={{ id: product.id }}
-            className="inline-flex min-h-7 max-w-full items-center text-[10px] sm:text-[11px] font-semibold uppercase tracking-[0.14em] text-mute hover:text-gold transition-colors truncate pr-1"
+            className="inline-flex min-h-11 min-w-11 max-w-full items-center text-[10px] sm:text-[11px] font-semibold uppercase tracking-[0.14em] text-mute hover:text-gold transition-colors truncate pr-1"
           >
             {product.category || "Uncategorized"}
           </Link>
-          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-            <Stars rating={product.rating || 5} />
-            <span className="text-[9px] sm:text-[10px] text-mute font-medium hidden sm:inline-block">
-              ({product.reviews || 0})
-            </span>
-          </div>
         </div>
 
         <Link
@@ -129,27 +149,7 @@ export function ProductCard({ product }: { product: Product }) {
 
           {/* Add to Cart Button positioned below the price, clean and accessible on all screens */}
           <button
-            onClick={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              if (product.stock === 0) return;
-              addItem(product);
-              void trackEvent({
-                eventName: "AddToCart",
-                payload: {
-                  content_ids: [product.id],
-                  content_name: product.name,
-                  content_category: product.category,
-                  content_type: "product",
-                  value: Number(product.price),
-                  currency: "BDT",
-                  quantity: 1,
-                },
-              });
-              toast.success("Added to cart", {
-                description: product.name,
-              });
-            }}
+            onClick={handleAddToCart}
             disabled={product.stock === 0}
             className={`min-h-11 w-full text-xs sm:text-sm font-semibold rounded-lg sm:rounded-xl flex items-center justify-center gap-1.5 sm:gap-2 transition-all duration-300 group/btn ${
               product.stock === 0
@@ -171,3 +171,5 @@ export function ProductCard({ product }: { product: Product }) {
     </div>
   );
 }
+
+export const ProductCard = memo(ProductCardComponent);

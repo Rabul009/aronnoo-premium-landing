@@ -1,17 +1,34 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
-import type { FormEvent } from "react";
-import { getClientAccessToken } from "../lib/insforge";
 import { trackOrder } from "../lib/order-tracking.server";
+import { FeatureRouteError } from "../components/FeatureRouteError";
+import { useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { z } from "zod";
+import { Loader2, Search } from "lucide-react";
+import { toast } from "sonner";
+
+const trackingFormSchema = z.object({
+  reference: z.string().trim().uuid("Enter a valid order reference."),
+  guestToken: z
+    .string()
+    .trim()
+    .refine(
+      (value) => !value || /^[a-f0-9]{64}$/i.test(value),
+      "Enter the complete tracking token.",
+    ),
+});
+type TrackingFormValues = z.infer<typeof trackingFormSchema>;
 
 export const Route = createFileRoute("/track-order")({
   head: () => ({
     meta: [
-      { title: "Track order | Aronnoo Store" },
+      { title: "Track order | Online Store" },
       { name: "robots", content: "noindex, nofollow" },
     ],
   }),
   component: TrackOrderPage,
+  errorComponent: FeatureRouteError,
 });
 
 type PublicOrderStatus = {
@@ -23,36 +40,38 @@ type PublicOrderStatus = {
 };
 
 function TrackOrderPage() {
-  const [reference, setReference] = useState("");
-  const [guestToken, setGuestToken] = useState("");
   const [result, setResult] = useState<PublicOrderStatus | null>(null);
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
+  const {
+    register,
+    handleSubmit,
+    formState: { errors, isSubmitting },
+  } = useForm<TrackingFormValues>({
+    resolver: zodResolver(trackingFormSchema),
+    defaultValues: { reference: "", guestToken: "" },
+  });
 
-  async function submit(event: FormEvent) {
-    event.preventDefault();
-    setLoading(true);
+  async function submit(values: TrackingFormValues) {
     setError("");
     setResult(null);
     try {
       const response = await trackOrder({
         data: {
-          authToken: getClientAccessToken(),
-          orderReference: reference.trim(),
-          guestToken: guestToken.trim() || undefined,
+          orderReference: values.reference,
+          guestToken: values.guestToken || undefined,
         },
       });
       if (!response.success) throw new Error(response.error);
       setResult(response.order);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Order tracking is unavailable.");
-    } finally {
-      setLoading(false);
+      const message = caught instanceof Error ? caught.message : "Order tracking is unavailable.";
+      setError(message);
+      toast.error(message);
     }
   }
 
   return (
-    <main className="min-h-[70vh] bg-cream px-4 py-14 sm:py-20">
+    <section className="min-h-[70vh] bg-cream px-4 py-14 sm:py-20">
       <section className="mx-auto max-w-xl rounded-3xl border border-border/60 bg-white p-6 shadow-sm sm:p-9">
         <h1 className="font-display text-3xl text-ink sm:text-4xl">Track your order</h1>
         <p className="mt-3 text-sm leading-6 text-mute">
@@ -60,44 +79,65 @@ function TrackOrderPage() {
           tracking token shown once after checkout.
         </p>
 
-        <form className="mt-8 space-y-5" onSubmit={submit}>
+        <form className="mt-8 space-y-5" onSubmit={handleSubmit(submit)} noValidate>
           <label className="block text-sm font-semibold text-ink">
             Order reference
             <input
-              required
-              value={reference}
-              onChange={(event) => setReference(event.target.value)}
               autoComplete="off"
+              aria-invalid={Boolean(errors.reference)}
+              aria-describedby={errors.reference ? "tracking-reference-error" : undefined}
               className="mt-2 min-h-12 w-full rounded-xl border border-border bg-white px-4 font-mono text-sm focus:border-gold focus:outline-none focus:ring-4 focus:ring-gold/10"
+              {...register("reference")}
             />
+            {errors.reference && (
+              <span id="tracking-reference-error" className="mt-2 block text-sm text-red-700">
+                {errors.reference.message}
+              </span>
+            )}
           </label>
           <label className="block text-sm font-semibold text-ink">
             Guest tracking token (guest orders only)
             <input
-              value={guestToken}
-              onChange={(event) => setGuestToken(event.target.value)}
               autoComplete="off"
+              aria-invalid={Boolean(errors.guestToken)}
+              aria-describedby={errors.guestToken ? "tracking-token-error" : undefined}
               className="mt-2 min-h-12 w-full rounded-xl border border-border bg-white px-4 font-mono text-sm focus:border-gold focus:outline-none focus:ring-4 focus:ring-gold/10"
+              {...register("guestToken")}
             />
+            {errors.guestToken && (
+              <span id="tracking-token-error" className="mt-2 block text-sm text-red-700">
+                {errors.guestToken.message}
+              </span>
+            )}
           </label>
           <button
             type="submit"
-            disabled={loading}
-            className="min-h-12 w-full rounded-xl bg-cocoa-deep px-6 font-semibold text-cream disabled:cursor-not-allowed disabled:opacity-60"
+            disabled={isSubmitting}
+            className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-cocoa-deep px-6 font-semibold text-cream disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {loading ? "Checking…" : "Track order"}
+            {isSubmitting ? (
+              <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
+            ) : (
+              <Search aria-hidden="true" className="h-4 w-4" />
+            )}
+            {isSubmitting ? "Checking…" : "Track order"}
           </button>
         </form>
 
         {error ? (
-          <p className="mt-6 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700" role="alert">
+          <p
+            className="mt-6 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700"
+            role="alert"
+          >
             {error}
           </p>
         ) : null}
 
         {result ? (
           <div className="mt-6 rounded-xl border border-gold/30 bg-gold/10 p-5" aria-live="polite">
-            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-mute">Current status</p>
+            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-mute">
+              Current status
+            </p>
             <p className="mt-1 text-xl font-bold capitalize text-ink">
               {result.status.replaceAll("_", " ")}
             </p>
@@ -112,6 +152,6 @@ function TrackOrderPage() {
           </div>
         ) : null}
       </section>
-    </main>
+    </section>
   );
 }

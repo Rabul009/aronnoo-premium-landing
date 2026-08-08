@@ -1,10 +1,9 @@
 import { useEffect, useState } from "react";
 import { useLocation } from "@tanstack/react-router";
 import { trackMetaEvent } from "../lib/tracking";
-import { getPublicStoreSettings } from "../lib/settings.server";
+import type { PublicStoreSettings } from "../lib/settings.server";
+import { useMarketingConsent } from "../lib/consent";
 
-let cachedPixelIds: string[] | null = null;
-let settingsRequest: ReturnType<typeof getPublicStoreSettings> | null = null;
 let lastPageViewHref = "";
 
 function getPixelIds(raw: string) {
@@ -18,80 +17,96 @@ function getPixelIds(raw: string) {
   ];
 }
 
-async function loadPixelIds() {
-  if (cachedPixelIds) return cachedPixelIds;
-  if (!settingsRequest) settingsRequest = getPublicStoreSettings();
-  try {
-    const settings = await settingsRequest;
-    cachedPixelIds =
-      settings?.meta_pixel_enabled && settings.meta_pixel_id
-        ? getPixelIds(settings.meta_pixel_id)
-        : [];
-    return cachedPixelIds;
-  } catch (error) {
-    settingsRequest = null;
-    throw error;
-  }
+let scriptLoaded = false;
+let scriptPromise: Promise<void> | null = null;
+
+function ensurePixelScript(): Promise<void> {
+  if (scriptLoaded) return Promise.resolve();
+  if (scriptPromise) return scriptPromise;
+
+  scriptPromise = new Promise((resolve) => {
+    if (!window.fbq) {
+      const fbq = ((...args: unknown[]) => {
+        if (fbq.callMethod) fbq.callMethod(...args);
+        else fbq.queue.push(args);
+      }) as MetaPixelQueue;
+      window.fbq = fbq;
+      window._fbq = window._fbq || fbq;
+      fbq.push = fbq;
+      fbq.loaded = true;
+      fbq.version = "2.0";
+      fbq.queue = [];
+    }
+
+    if (!document.querySelector('script[data-aronnoo-meta-pixel="true"]')) {
+      const script = document.createElement("script");
+      script.async = true;
+      script.src = "https://connect.facebook.net/en_US/fbevents.js";
+      script.dataset.aronnooMetaPixel = "true";
+
+      const onComplete = () => {
+        scriptLoaded = true;
+        resolve();
+      };
+
+      script.onload = onComplete;
+      script.onerror = onComplete;
+      setTimeout(onComplete, 3000); // 3-second fallback
+
+      document.head.appendChild(script);
+    } else {
+      scriptLoaded = true;
+      resolve();
+    }
+  });
+
+  return scriptPromise;
 }
 
-function ensurePixelScript() {
-  if (window.fbq) return;
-
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const fbq: any = (...args: unknown[]) => {
-    if (fbq.callMethod) fbq.callMethod(...args);
-    else fbq.queue.push(args);
-  };
-  window.fbq = fbq;
-  window._fbq = window._fbq || fbq;
-  fbq.push = fbq;
-  fbq.loaded = true;
-  fbq.version = "2.0";
-  fbq.queue = [];
-
-  if (!document.querySelector('script[data-aronnoo-meta-pixel="true"]')) {
-    const script = document.createElement("script");
-    script.async = true;
-    script.src = "https://connect.facebook.net/en_US/fbevents.js";
-    script.dataset.aronnooMetaPixel = "true";
-    document.head.appendChild(script);
-  }
-}
-
-export function MetaPixel() {
-  const [ready, setReady] = useState(false);
+export function MetaPixel({ settings }: { settings: PublicStoreSettings }) {
+  const [settingsReady, setSettingsReady] = useState(false);
+  const { choice } = useMarketingConsent();
   const location = useLocation();
   const href = location.href;
 
   useEffect(() => {
     let cancelled = false;
     async function initialize() {
+      if (choice !== "granted") {
+        setSettingsReady(false);
+        return;
+      }
       try {
-        const pixelIds = await loadPixelIds();
-        if (cancelled || pixelIds.length === 0) return;
-        ensurePixelScript();
-        const initialized = new Set(window._metaPixelIds || []);
-        for (const pixelId of pixelIds) {
-          if (!initialized.has(pixelId)) window.fbq("init", pixelId);
-          initialized.add(pixelId);
+        const pixelIds =
+          settings.meta_pixel_enabled && settings.meta_pixel_id
+            ? getPixelIds(settings.meta_pixel_id)
+            : [];
+        if (cancelled) return;
+        if (pixelIds.length > 0) {
+          await ensurePixelScript();
+          const initialized = new Set(window._metaPixelIds || []);
+          for (const pixelId of pixelIds) {
+            if (!initialized.has(pixelId)) window.fbq?.("init", pixelId);
+            initialized.add(pixelId);
+          }
+          window._metaPixelIds = [...initialized];
         }
-        window._metaPixelIds = [...initialized];
-        if (!cancelled) setReady(true);
+        if (!cancelled) setSettingsReady(true);
       } catch {
-        if (!cancelled) setReady(false);
+        if (!cancelled) setSettingsReady(true);
       }
     }
     void initialize();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [choice, settings.meta_pixel_enabled, settings.meta_pixel_id]);
 
   useEffect(() => {
-    if (!ready || !href || lastPageViewHref === href) return;
+    if (choice !== "granted" || !settingsReady || !href || lastPageViewHref === href) return;
     lastPageViewHref = href;
     void trackMetaEvent({ eventName: "PageView" });
-  }, [href, ready]);
+  }, [choice, href, settingsReady]);
 
   return null;
 }

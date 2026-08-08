@@ -1,14 +1,19 @@
 import { createServerFn } from "@tanstack/react-start";
-import { getDatabaseUrl } from "./env.server";
+import { z } from "zod";
 import {
-  assertTrustedRequestOrigin,
-  checkRateLimit,
-  getRequestIdentity,
   logServerError,
+  parseServerInput,
   publicError,
   safeClientError,
   validateEmail,
+} from "./validation.server";
+import {
+  assertTrustedRequestOrigin,
+  authorizeAdminRequest,
+  checkRateLimit,
+  getRequestIdentity,
 } from "./security.server";
+import { optionalAuthTokenSchema } from "./validation.server";
 
 type SubscribeNewsletterInput = {
   email: string;
@@ -22,36 +27,29 @@ type UnsubscribeNewsletterInput = {
   signature: string;
 };
 
-async function withDatabase<T>(callback: (client: import("pg").Client) => Promise<T>) {
-  const pg = (await import("pg")).default;
-  const client = new pg.Client({ connectionString: await getDatabaseUrl() });
-  await client.connect();
-  try {
-    return await callback(client);
-  } finally {
-    await client.end();
-  }
-}
+const subscribeNewsletterSchema = z
+  .object({
+    email: z.string().max(254),
+    consent: z.literal(true),
+    website: z.string().max(200).optional(),
+  })
+  .strict();
+const unsubscribeNewsletterSchema = z
+  .object({
+    email: z.string().max(254),
+    expires: z.coerce.number().int().safe(),
+    signature: z.string().regex(/^[a-f0-9]{64}$/i),
+  })
+  .strict();
+const exportNewsletterSchema = z.object({ authToken: optionalAuthTokenSchema }).strict();
 
-function newsletterSecret() {
-  const secret = String(process.env.NEWSLETTER_UNSUBSCRIBE_SECRET || "");
-  if (secret.length < 32) throw new Error("Newsletter unsubscribe signing is not configured.");
-  return secret;
-}
-
-async function expectedUnsubscribeSignature(email: string, expires: number) {
-  const { createHmac } = await import("node:crypto");
-  return createHmac("sha256", newsletterSecret())
-    .update(`${email.toLowerCase()}\n${expires}`)
-    .digest("hex");
-}
-
-export async function createNewsletterUnsubscribeSignature(email: string, expires: number) {
-  return expectedUnsubscribeSignature(validateEmail(email), expires);
-}
+import { withDatabase, expectedUnsubscribeSignature } from "./newsletter-utils.server";
 
 export const subscribeNewsletter = createServerFn({ method: "POST" })
-  .validator((data: SubscribeNewsletterInput) => data)
+  .validator(
+    (data: unknown) =>
+      parseServerInput(subscribeNewsletterSchema, data) as SubscribeNewsletterInput,
+  )
   .handler(async ({ data }) => {
     try {
       await assertTrustedRequestOrigin();
@@ -89,7 +87,10 @@ export const subscribeNewsletter = createServerFn({ method: "POST" })
   });
 
 export const unsubscribeNewsletter = createServerFn({ method: "POST" })
-  .validator((data: UnsubscribeNewsletterInput) => data)
+  .validator(
+    (data: unknown) =>
+      parseServerInput(unsubscribeNewsletterSchema, data) as UnsubscribeNewsletterInput,
+  )
   .handler(async ({ data }) => {
     try {
       await assertTrustedRequestOrigin();
@@ -132,5 +133,37 @@ export const unsubscribeNewsletter = createServerFn({ method: "POST" })
         success: false as const,
         error: safeClientError(error, "Unsubscribe request could not be completed."),
       };
+    }
+  });
+
+function csvCell(value: unknown) {
+  const normalized = String(value ?? "").replace(/[\r\n]+/g, " ");
+  const formulaSafe = /^[=+\-@]/.test(normalized) ? `'${normalized}` : normalized;
+  return `"${formulaSafe.replace(/"/g, '""')}"`;
+}
+
+export const exportNewsletterSubscriptions = createServerFn({ method: "POST" })
+  .validator((data: unknown) => parseServerInput(exportNewsletterSchema, data))
+  .handler(async ({ data }) => {
+    try {
+      await authorizeAdminRequest("newsletter-export", data.authToken, 5, 60_000);
+      const rows = await withDatabase(async (client) => {
+        const result = await client.query(
+          `SELECT email, status, consented_at, unsubscribed_at, source, created_at
+           FROM public.newsletter_subscriptions
+           ORDER BY created_at DESC
+           LIMIT 10000`,
+        );
+        return result.rows;
+      });
+      const header = ["email", "status", "consented_at", "unsubscribed_at", "source", "created_at"];
+      const csv = [
+        header.join(","),
+        ...rows.map((row) => header.map((column) => csvCell(row[column])).join(",")),
+      ].join("\r\n");
+      return { success: true as const, csv, count: rows.length };
+    } catch (error) {
+      logServerError("Newsletter export failed", error);
+      return { success: false as const, error: "Newsletter data could not be exported." };
     }
   });

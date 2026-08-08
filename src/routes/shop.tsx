@@ -1,5 +1,5 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { createFileRoute, useNavigate, defer, Await } from "@tanstack/react-router";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Filter, Search, SlidersHorizontal, X } from "lucide-react";
 import { ProductCard } from "../components/ProductCard";
 import { Input } from "../components/ui/input";
@@ -11,13 +11,11 @@ import {
   SelectValue,
 } from "../components/ui/select";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "../components/ui/sheet";
-import {
-  listCatalogCategories,
-  listProducts,
-  type CatalogSort,
-} from "../lib/catalog.server";
+import type { CatalogSort } from "../lib/catalog.server";
+import { catalogCategoriesQueryOptions, productListQueryOptions } from "../lib/queryOptions";
 import { trackEvent } from "../lib/tracking";
 import type { Product } from "../types";
+import { FeatureRouteError } from "../components/FeatureRouteError";
 
 const PAGE_SIZE = 24;
 const SORTS: CatalogSort[] = ["featured", "newest", "price-asc", "price-desc"];
@@ -33,42 +31,78 @@ function optionalPrice(value: unknown) {
     : undefined;
 }
 
+export type ShopSearch = {
+  category?: string;
+  q?: string;
+  minPrice?: number;
+  maxPrice?: number;
+  sort?: CatalogSort;
+  page?: number;
+};
+
 export const Route = createFileRoute("/shop")({
-  validateSearch: (search) => ({
+  validateSearch: (search: Record<string, unknown>): ShopSearch => ({
     category: optionalSearchText(search.category),
     q: optionalSearchText(search.q),
     minPrice: optionalPrice(search.minPrice),
     maxPrice: optionalPrice(search.maxPrice),
-    sort: SORTS.includes(search.sort as CatalogSort) ? (search.sort as CatalogSort) : "featured",
-    page: Math.max(1, Math.floor(Number(search.page) || 1)),
+    sort:
+      SORTS.includes(search.sort as CatalogSort) && search.sort !== "featured"
+        ? (search.sort as CatalogSort)
+        : undefined,
+    page:
+      Number.isFinite(Number(search.page)) && Number(search.page) > 1
+        ? Math.floor(Number(search.page))
+        : undefined,
   }),
+  loaderDeps: ({ search }) => search,
+  loader: ({ deps, context }) => {
+    const categoriesPromise = context.queryClient
+      .ensureQueryData(catalogCategoriesQueryOptions())
+      .then((categories) => ({ success: true as const, categories }));
+    const productsPromise = context.queryClient.ensureQueryData(
+      productListQueryOptions({
+        q: deps.q,
+        category: deps.category,
+        minPrice: deps.minPrice,
+        maxPrice: deps.maxPrice,
+        sort: deps.sort || "featured",
+        page: deps.page || 1,
+        pageSize: PAGE_SIZE,
+      }),
+    );
+
+    return {
+      categoriesPromise: defer(categoriesPromise),
+      productsPromise: defer(productsPromise),
+    };
+  },
   head: () => ({
     meta: [
-      { title: "Shop | Aronnoo Store" },
+      { title: "Shop | Online Store" },
       {
         name: "description",
         content: "Browse active products by category, price, and newest arrival.",
       },
-      { property: "og:title", content: "Shop | Aronnoo Store" },
+      { property: "og:title", content: "Shop | Online Store" },
       {
         property: "og:description",
-        content: "Browse the current Aronnoo Store catalog.",
+        content: "Browse the current active product catalog.",
       },
+      { property: "og:type", content: "website" },
+      { property: "og:url", content: "/shop" },
+      { name: "twitter:card", content: "summary_large_image" },
     ],
+    links: [{ rel: "canonical", href: "/shop" }],
   }),
   component: ShopPage,
+  errorComponent: FeatureRouteError,
 });
 
 function ShopPage() {
   const search = Route.useSearch();
+  const { categoriesPromise, productsPromise } = Route.useLoaderData();
   const navigate = useNavigate({ from: "/shop" });
-  const [products, setProducts] = useState<Product[]>([]);
-  const [categories, setCategories] = useState<{ name: string }[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [retryKey, setRetryKey] = useState(0);
-  const [total, setTotal] = useState(0);
-  const [totalPages, setTotalPages] = useState(1);
   const [searchDraft, setSearchDraft] = useState(search.q || "");
   const [minPriceDraft, setMinPriceDraft] = useState(
     search.minPrice === undefined ? "" : String(search.minPrice),
@@ -76,32 +110,27 @@ function ShopPage() {
   const [maxPriceDraft, setMaxPriceDraft] = useState(
     search.maxPrice === undefined ? "" : String(search.maxPrice),
   );
-  const requestId = useRef(0);
   const lastTrackedSearch = useRef<string | null>(null);
 
-  const updateSearch = (
-    updates: Partial<typeof search>,
-    options: { replace?: boolean } = {},
-  ) =>
-    navigate({
-      search: { ...search, ...updates },
-      replace: options.replace,
-    });
+  const updateSearch = useCallback(
+    (updates: Partial<typeof search>, options: { replace?: boolean } = {}) =>
+      navigate({
+        search: (prev) => ({ ...prev, ...updates }),
+        replace: options.replace,
+      }),
+    [navigate],
+  );
+
+  // We no longer need local state for loading/categories/products.
+  // The search inputs still use local drafts for debouncing.
 
   useEffect(() => {
-    let active = true;
-    void listCatalogCategories().then((result) => {
-      if (active && result.success) setCategories(result.categories);
+    const frame = window.requestAnimationFrame(() => {
+      setSearchDraft(search.q || "");
+      setMinPriceDraft(search.minPrice === undefined ? "" : String(search.minPrice));
+      setMaxPriceDraft(search.maxPrice === undefined ? "" : String(search.maxPrice));
     });
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    setSearchDraft(search.q || "");
-    setMinPriceDraft(search.minPrice === undefined ? "" : String(search.minPrice));
-    setMaxPriceDraft(search.maxPrice === undefined ? "" : String(search.maxPrice));
+    return () => window.cancelAnimationFrame(frame);
   }, [search.q, search.minPrice, search.maxPrice]);
 
   useEffect(() => {
@@ -112,54 +141,37 @@ function ShopPage() {
       if (q !== search.q || minPrice !== search.minPrice || maxPrice !== search.maxPrice) {
         void updateSearch({ q, minPrice, maxPrice, page: 1 }, { replace: true });
       }
-    }, 400);
+    }, 300);
     return () => window.clearTimeout(timer);
-  }, [searchDraft, minPriceDraft, maxPriceDraft, search]);
+  }, [
+    searchDraft,
+    minPriceDraft,
+    maxPriceDraft,
+    search.q,
+    search.minPrice,
+    search.maxPrice,
+    updateSearch,
+  ]);
 
+  // Handle tracking only when products change
   useEffect(() => {
-    const currentRequest = ++requestId.current;
-    setLoading(true);
-    setError(null);
-    void listProducts({
-      data: {
-        q: search.q,
-        category: search.category,
-        minPrice: search.minPrice,
-        maxPrice: search.maxPrice,
-        sort: search.sort,
-        page: search.page,
-        pageSize: PAGE_SIZE,
-      },
-    }).then((result) => {
-      if (currentRequest !== requestId.current) return;
-      if (!result.success) {
-        setProducts([]);
-        setError(result.error);
-        setLoading(false);
-        return;
-      }
-      setProducts(result.products);
-      setTotal(result.total);
-      setTotalPages(result.totalPages);
-      setLoading(false);
-      if (search.q && lastTrackedSearch.current !== search.q) {
-        lastTrackedSearch.current = search.q;
-        void trackEvent({ eventName: "Search", payload: { search_string: search.q } });
-      }
-      if (result.page > result.totalPages) {
-        void updateSearch({ page: result.totalPages }, { replace: true });
-      }
-    });
-    return () => {
-      requestId.current += 1;
-    };
-  }, [search.q, search.category, search.minPrice, search.maxPrice, search.sort, search.page, retryKey]);
+    if (search.q && lastTrackedSearch.current !== search.q) {
+      lastTrackedSearch.current = search.q;
+      void trackEvent({ eventName: "Search", payload: { search_string: search.q } });
+    }
+  }, [search.q]);
 
   const clearFilters = () => {
     setSearchDraft("");
     setMinPriceDraft("");
     setMaxPriceDraft("");
-    void updateSearch({ category: undefined, q: undefined, minPrice: undefined, maxPrice: undefined, page: 1 });
+    void updateSearch({
+      category: undefined,
+      q: undefined,
+      minPrice: undefined,
+      maxPrice: undefined,
+      page: 1,
+    });
   };
 
   const activeCategory = search.category || "All";
@@ -181,27 +193,36 @@ function ShopPage() {
             </button>
           )}
         </h3>
-        <ul className="space-y-2">
-          {[{ name: "All" }, ...categories].map((category) => (
-            <li key={category.name}>
-              <button
-                onClick={() =>
-                  void updateSearch({
-                    category: category.name === "All" ? undefined : category.name,
-                    page: 1,
-                  })
-                }
-                className={`flex min-h-11 w-full items-center rounded-xl px-3 text-left text-sm transition ${
-                  activeCategory === category.name
-                    ? "bg-gold/10 font-medium text-cocoa-deep"
-                    : "text-mute hover:bg-cream hover:text-ink"
-                }`}
-              >
-                {category.name === "All" ? "All Categories" : category.name}
-              </button>
-            </li>
-          ))}
-        </ul>
+        <Suspense fallback={<div className="h-40 animate-pulse bg-beige rounded-xl" />}>
+          <Await promise={categoriesPromise}>
+            {(categoriesResult) => {
+              const categoriesList = categoriesResult.success ? categoriesResult.categories : [];
+              return (
+                <ul className="space-y-2">
+                  {[{ name: "All" }, ...categoriesList].map((category) => (
+                    <li key={category.name}>
+                      <button
+                        onClick={() =>
+                          void updateSearch({
+                            category: category.name === "All" ? undefined : category.name,
+                            page: 1,
+                          })
+                        }
+                        className={`flex min-h-11 w-full items-center rounded-xl px-3 text-left text-sm transition ${
+                          activeCategory === category.name
+                            ? "bg-gold/10 font-medium text-cocoa-deep"
+                            : "text-mute hover:bg-cream hover:text-ink"
+                        }`}
+                      >
+                        {category.name === "All" ? "All Categories" : category.name}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              );
+            }}
+          </Await>
+        </Suspense>
       </div>
       <div>
         <h3 className="mb-4 flex items-center justify-between font-semibold text-ink">
@@ -244,9 +265,11 @@ function ShopPage() {
   return (
     <div className="min-h-screen bg-cream pb-20">
       <div className="relative overflow-hidden bg-gradient-to-br from-cocoa-deep to-cocoa px-4 py-12 text-center text-cream sm:py-20">
-        <h1 className="relative z-10 font-display text-3xl tracking-tight sm:text-5xl md:text-6xl">Shop</h1>
+        <h1 className="relative z-10 font-display text-3xl tracking-tight sm:text-5xl md:text-6xl">
+          Shop
+        </h1>
         <p className="relative z-10 mx-auto mt-3 max-w-lg text-base font-light text-cream/80 sm:text-lg">
-          Browse products currently available from Aronnoo Store.
+          Browse products currently available from the store.
         </p>
       </div>
 
@@ -283,7 +306,10 @@ function ShopPage() {
                   {hasActiveFilters && <span className="h-2 w-2 rounded-full bg-gold" />}
                 </button>
               </SheetTrigger>
-              <SheetContent side="left" className="w-[85vw] max-w-[400px] overflow-y-auto bg-cream p-6">
+              <SheetContent
+                side="left"
+                className="w-[85vw] max-w-[400px] overflow-y-auto bg-cream p-6"
+              >
                 <SheetHeader className="mb-8 text-left">
                   <SheetTitle className="font-display text-2xl">Filters</SheetTitle>
                 </SheetHeader>
@@ -299,7 +325,10 @@ function ShopPage() {
                   <Filter className="h-5 w-5 text-gold" /> Filters
                 </h2>
                 {hasActiveFilters && (
-                  <button onClick={clearFilters} className="text-xs font-semibold text-mute underline hover:text-cocoa">
+                  <button
+                    onClick={clearFilters}
+                    className="text-xs font-semibold text-mute underline hover:text-cocoa"
+                  >
                     Reset all
                   </button>
                 )}
@@ -308,15 +337,21 @@ function ShopPage() {
             </div>
           </aside>
 
-          <main className="min-w-0 flex-1">
+          <div className="min-w-0 flex-1">
             <div className="mb-6 flex flex-wrap items-center justify-between gap-3 sm:mb-8">
               <div>
                 <h2 className="font-display text-xl text-ink sm:text-2xl">
-                  {search.q ? "Search Results" : activeCategory === "All" ? "All Products" : activeCategory}
+                  {search.q
+                    ? "Search Results"
+                    : activeCategory === "All"
+                      ? "All Products"
+                      : activeCategory}
                 </h2>
-                <p className="mt-1 text-sm text-mute">{total} {total === 1 ? "product" : "products"}</p>
               </div>
-              <Select value={search.sort} onValueChange={(sort) => void updateSearch({ sort: sort as CatalogSort, page: 1 })}>
+              <Select
+                value={search.sort || "featured"}
+                onValueChange={(sort) => void updateSearch({ sort: sort as CatalogSort, page: 1 })}
+              >
                 <SelectTrigger className="h-11 w-[180px] rounded-xl bg-white">
                   <SelectValue placeholder="Sort by" />
                 </SelectTrigger>
@@ -329,61 +364,96 @@ function ShopPage() {
               </Select>
             </div>
 
-            {loading ? (
-              <div className="grid grid-cols-2 gap-3 sm:gap-6 lg:grid-cols-3">
-                {Array.from({ length: 6 }, (_, index) => (
-                  <div key={index} className="aspect-[4/5] animate-pulse rounded-2xl bg-white" />
-                ))}
-              </div>
-            ) : error ? (
-              <div role="alert" className="rounded-3xl border border-red-200 bg-white px-6 py-20 text-center">
-                <h3 className="font-display text-2xl text-ink">The catalog could not be loaded</h3>
-                <p className="mx-auto mt-3 max-w-md text-mute">{error}</p>
-                <button
-                  onClick={() => setRetryKey((value) => value + 1)}
-                  className="mt-6 min-h-11 rounded-xl bg-cocoa px-7 font-medium text-cream hover:bg-cocoa-deep"
-                >
-                  Try again
-                </button>
-              </div>
-            ) : products.length > 0 ? (
-              <>
+            <Suspense
+              fallback={
                 <div className="grid grid-cols-2 gap-3 sm:gap-6 lg:grid-cols-3">
-                  {products.map((product) => <ProductCard key={product.id} product={product} />)}
+                  {Array.from({ length: 6 }, (_, index) => (
+                    <div key={index} className="aspect-[4/5] animate-pulse rounded-2xl bg-white" />
+                  ))}
                 </div>
-                {totalPages > 1 && (
-                  <nav className="mt-10 flex items-center justify-center gap-3" aria-label="Catalog pages">
-                    <button
-                      disabled={search.page <= 1}
-                      onClick={() => void updateSearch({ page: search.page - 1 })}
-                      className="min-h-11 rounded-xl border border-border bg-white px-5 text-sm font-medium disabled:opacity-40"
-                    >
-                      Previous
-                    </button>
-                    <span className="text-sm text-mute">Page {search.page} of {totalPages}</span>
-                    <button
-                      disabled={search.page >= totalPages}
-                      onClick={() => void updateSearch({ page: search.page + 1 })}
-                      className="min-h-11 rounded-xl border border-border bg-white px-5 text-sm font-medium disabled:opacity-40"
-                    >
-                      Next
-                    </button>
-                  </nav>
-                )}
-              </>
-            ) : (
-              <div className="rounded-3xl border border-border/50 bg-white py-20 text-center shadow-sm">
-                <Search className="mx-auto h-10 w-10 text-mute/50" />
-                <h3 className="mt-5 font-display text-2xl text-ink">No products found</h3>
-                <p className="mx-auto mt-2 max-w-md text-mute">Try adjusting or clearing the current filters.</p>
-                {hasActiveFilters && (
-                  <button onClick={clearFilters} className="mt-6 min-h-11 rounded-xl bg-cocoa px-7 font-medium text-cream">
-                    Clear filters
-                  </button>
-                )}
-              </div>
-            )}
-          </main>
+              }
+            >
+              <Await promise={productsPromise}>
+                {(result) => {
+                  if (!result.success) {
+                    return (
+                      <div
+                        role="alert"
+                        className="rounded-3xl border border-red-200 bg-white px-6 py-20 text-center"
+                      >
+                        <h3 className="font-display text-2xl text-ink">
+                          The catalog could not be loaded
+                        </h3>
+                        <p className="mx-auto mt-3 max-w-md text-mute">{result.error}</p>
+                        <button
+                          onClick={() => window.location.reload()}
+                          className="mt-6 min-h-11 rounded-xl bg-cocoa px-7 font-medium text-cream hover:bg-cocoa-deep"
+                        >
+                          Try again
+                        </button>
+                      </div>
+                    );
+                  }
+
+                  const { products, totalPages } = result;
+
+                  if (products.length === 0) {
+                    return (
+                      <div className="rounded-3xl border border-border/50 bg-white py-20 text-center shadow-sm">
+                        <Search className="mx-auto h-10 w-10 text-mute/50" />
+                        <h3 className="mt-5 font-display text-2xl text-ink">No products found</h3>
+                        <p className="mx-auto mt-2 max-w-md text-mute">
+                          Try adjusting or clearing the current filters.
+                        </p>
+                        {hasActiveFilters && (
+                          <button
+                            onClick={clearFilters}
+                            className="mt-6 min-h-11 rounded-xl bg-cocoa px-7 font-medium text-cream"
+                          >
+                            Clear filters
+                          </button>
+                        )}
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <>
+                      <div className="grid grid-cols-2 gap-3 sm:gap-6 lg:grid-cols-3">
+                        {products.map((product) => (
+                          <ProductCard key={product.id} product={product} />
+                        ))}
+                      </div>
+                      {totalPages > 1 && (
+                        <nav
+                          className="mt-10 flex items-center justify-center gap-3"
+                          aria-label="Catalog pages"
+                        >
+                          <button
+                            disabled={(search.page || 1) <= 1}
+                            onClick={() => void updateSearch({ page: (search.page || 1) - 1 })}
+                            className="min-h-11 rounded-xl border border-border bg-white px-5 text-sm font-medium disabled:opacity-40"
+                          >
+                            Previous
+                          </button>
+                          <span className="text-sm text-mute">
+                            Page {search.page || 1} of {totalPages}
+                          </span>
+                          <button
+                            disabled={(search.page || 1) >= totalPages}
+                            onClick={() => void updateSearch({ page: (search.page || 1) + 1 })}
+                            className="min-h-11 rounded-xl border border-border bg-white px-5 text-sm font-medium disabled:opacity-40"
+                          >
+                            Next
+                          </button>
+                        </nav>
+                      )}
+                    </>
+                  );
+                }}
+              </Await>
+            </Suspense>
+          </div>
         </div>
       </div>
     </div>

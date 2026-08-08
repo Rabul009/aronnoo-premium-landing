@@ -41,7 +41,7 @@ export function RequireAdmin({ children }: { children: React.ReactNode }) {
         </h1>
         <p className="text-mute mb-8">You must be signed in to access the admin panel.</p>
         <button
-          onClick={() => navigate({ to: "/admin/login" })}
+          onClick={() => navigate({ to: "/auth" })}
           className="rounded-full bg-cocoa-deep px-6 py-3 font-semibold text-cream hover:bg-cocoa transition"
         >
           Sign In

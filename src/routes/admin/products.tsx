@@ -1,8 +1,9 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
-import { insforge } from "../../lib/insforge";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { lazy, Suspense, useEffect, useState } from "react";
+import { useQueryClient, useQuery, useMutation } from "@tanstack/react-query";
+import { clientLogger } from "../../lib/logger";
 import { Product } from "../../types";
-import { useAuth } from "../../lib/auth";
+import { deleteAdminResource, parseAdminRows, saveAdminProduct } from "../../lib/admin-data.server";
 import { getErrorMessage } from "../../lib/utils";
 import {
   Plus,
@@ -17,34 +18,108 @@ import {
 } from "lucide-react";
 import { Pagination } from "../../components/ui/pagination";
 import { EmptyState } from "../../components/ui/EmptyState";
-import { ImageGalleryUploader } from "../../components/ui/ImageGalleryUploader";
+import { ConfirmDeleteDialog } from "../../components/ui/ConfirmDeleteDialog";
 import {
   getPrimaryImage,
   normalizeProductImages,
   prepareProductImagesForSave,
 } from "../../lib/imageUtils";
 import { toast } from "sonner";
+import { useDebouncedValue } from "../../hooks/useDebouncedValue";
+import {
+  adminProductDetailQueryOptions,
+  adminProductsQueryOptions,
+  adminResourceQueryOptions,
+} from "../../lib/adminQueryOptions";
+interface ProductsSearch {
+  q: string;
+  page: number;
+  category: string;
+}
+
 export const Route = createFileRoute("/admin/products")({
+  head: () => ({ meta: [{ title: "Products | Store Admin" }] }),
+  validateSearch: (search: Record<string, unknown>): ProductsSearch => ({
+    q: typeof search.q === "string" ? search.q : "",
+    page: Math.max(1, Math.floor(Number(search.page) || 1)),
+    category: typeof search.category === "string" ? search.category : "All",
+  }),
+  loaderDeps: ({ search }) => search,
+  loader: ({ context, deps }) =>
+    Promise.all([
+      context.queryClient.ensureQueryData(
+        adminProductsQueryOptions({
+          q: deps.q,
+          page: deps.page,
+          category: deps.category,
+          pageSize: 15,
+        }),
+      ),
+      context.queryClient.ensureQueryData(
+        adminResourceQueryOptions("categories", { pageSize: 50 }),
+      ),
+    ]),
   component: AdminProducts,
 });
 
+const ImageGalleryUploader = lazy(() =>
+  import("../../components/ui/ImageGalleryUploader").then((module) => ({
+    default: module.ImageGalleryUploader,
+  })),
+);
+
 // ── PERFORMANCE: Global cache for admin products ──
-let _cachedAdminProducts: Product[] | null = null;
-let _cachedAdminCategories: { name: string }[] | null = null;
-
 function AdminProducts() {
-  const { user } = useAuth();
-  const [products, setProducts] = useState<Product[]>(_cachedAdminProducts || []);
-  const [loading, setLoading] = useState(!_cachedAdminProducts);
-  const [isModalOpen, setIsModalOpen] = useState(false);
+  const queryClient = useQueryClient();
+  const navigate = useNavigate({ from: Route.fullPath });
+  const search = Route.useSearch();
 
-  // Filtering States
-  const [searchQuery, setSearchQuery] = useState("");
-  const [filterCategory, setFilterCategory] = useState("All");
-
-  // Pagination
-  const [currentPage, setCurrentPage] = useState(1);
+  const { q: searchQuery, page: currentPage, category: filterCategory } = search;
   const itemsPerPage = 15;
+
+  // Local sync for debounced search
+  const [searchDraft, setSearchDraft] = useState(searchQuery);
+  const debouncedSearch = useDebouncedValue(searchDraft);
+
+  useEffect(() => {
+    if (debouncedSearch !== searchQuery) {
+      navigate({ search: (prev) => ({ ...prev, q: debouncedSearch, page: 1 }) });
+    }
+  }, [debouncedSearch, searchQuery, navigate]);
+
+  const {
+    data: productsData,
+    isLoading: isLoadingProducts,
+    isPlaceholderData,
+  } = useQuery({
+    ...adminProductsQueryOptions({
+      q: searchQuery,
+      category: filterCategory,
+      page: currentPage,
+      pageSize: itemsPerPage,
+    }),
+    placeholderData: (prev) => prev,
+  });
+
+  const { data: categoriesData } = useQuery(
+    adminResourceQueryOptions("categories", { pageSize: 50 }),
+  );
+
+  const categories = categoriesData?.success
+    ? parseAdminRows<{ name: string; is_active?: boolean }>(categoriesData.rowsJson)
+        .filter((category) => category.is_active !== false)
+        .map(({ name }) => ({ name }))
+    : [];
+
+  const paginatedProducts = (productsData?.items as Product[]) || [];
+  const totalItems = productsData?.total || 0;
+  const totalPages = productsData?.totalPages || 1;
+  const loadError =
+    !productsData?.success && !isLoadingProducts
+      ? productsData?.error || "Products could not be loaded. Please try again."
+      : "";
+
+  const [isModalOpen, setIsModalOpen] = useState(false);
 
   const [form, setForm] = useState<Partial<Product>>({
     name: "",
@@ -56,79 +131,48 @@ function AdminProducts() {
     description: "",
     is_active: true,
   });
-  const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState("");
+  const [pendingDelete, setPendingDelete] = useState<Product | null>(null);
+  const [editingProductId, setEditingProductId] = useState<string | null>(null);
 
-  const [categories, setCategories] = useState<{ name: string }[]>(_cachedAdminCategories || []);
-
-  useEffect(() => {
-    fetchProducts();
-    fetchCategories();
-
-    const interval = setInterval(() => {
-      if (!document.hidden) {
-        fetchProducts(true);
-      }
-    }, 30000);
-
-    return () => clearInterval(interval);
-  }, []);
-
-  async function fetchCategories() {
-    // Return early if we already have them cached
-    if (_cachedAdminCategories) return;
-    try {
-      const { data, error } = await insforge.database
-        .from("categories")
-        .select("name")
-        .eq("is_active", true)
-        .order("name");
-      if (error) throw error;
-      if (data) {
-        _cachedAdminCategories = data;
-        setCategories(data);
-      }
-    } catch (err) {
-      console.error("Failed to fetch product categories");
-    }
-  }
-
-  async function fetchProducts(isBackground = false) {
-    if (!isBackground && !_cachedAdminProducts) setLoading(true);
-    try {
-      const { data, error } = await insforge.database
-        .from("products")
-        .select(
-          "id,name,description,price,category,image_url,images,badge,stock,is_active,created_at",
-        )
-        .order("created_at", { ascending: false });
-      if (error) throw error;
-      if (data) {
-        _cachedAdminProducts = data;
-        setProducts(data);
-      }
-    } catch (err) {
-      console.error("Failed to fetch products");
-    } finally {
-      if (!isBackground) setLoading(false);
-    }
-  }
-
-  async function handleDelete(id: string) {
-    if (!confirm("Are you sure you want to delete this product?")) return;
-    try {
-      const { error } = await insforge.database.from("products").delete().eq("id", id);
-      if (error) throw error;
-      fetchProducts(true);
-    } catch (err) {
-      console.error("Product deletion failed");
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => deleteAdminResource({ data: { resource: "products", id } }),
+    onSuccess: (result) => {
+      if (!result.success) throw new Error(result.error || "Failed");
+      toast.success("Product deleted.");
+      setPendingDelete(null);
+      queryClient.invalidateQueries({ queryKey: ["admin", "products"] });
+    },
+    onError: (err) => {
+      clientLogger.error("admin.product_delete_failed");
       toast.error(
         getErrorMessage(err, "Failed to delete product. It may be linked to existing orders."),
       );
-    }
+      setPendingDelete(null);
+    },
+  });
+
+  const saveMutation = useMutation({
+    mutationFn: (data: any) =>
+      saveAdminProduct({ data }),
+    onSuccess: (result, variables: any) => {
+      if (!result.success) throw new Error(result.error || "Failed");
+      setIsModalOpen(false);
+      toast.success(variables.id ? "Product updated" : "Product created");
+      queryClient.invalidateQueries({ queryKey: ["admin", "products"] });
+    },
+    onError: (err) => {
+      clientLogger.error("admin.product_save_failed");
+      setFormError(getErrorMessage(err, "Failed to save product."));
+    },
+  });
+
+  function handleDelete() {
+    if (!pendingDelete || deleteMutation.isPending) return;
+    deleteMutation.mutate(pendingDelete.id);
   }
 
-  async function handleSubmit(e: React.FormEvent) {
+  function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setFormError("");
 
@@ -144,56 +188,39 @@ function AdminProducts() {
       return;
     }
 
-    setSaving(true);
-
-    try {
-      const payload: Record<string, unknown> = {
-        name: form.name,
-        category: form.category,
-        price: Number(form.price || 0),
-        stock: Number(form.stock || 0),
-        images: normalizedImages,
-        image_url: primaryUrl,
-        badge: form.badge || null,
-        description: form.description || null,
-        is_active: form.is_active ?? true,
-      };
-
-      if (!form.id) {
-        payload.user_id = user?.id;
-      }
-
-      let error;
-      if (form.id) {
-        const res = await insforge.database.from("products").update(payload).eq("id", form.id);
-        error = res.error;
-      } else {
-        const res = await insforge.database.from("products").insert([payload]);
-        error = res.error;
-      }
-
-      if (error) throw error;
-
-      setIsModalOpen(false);
-      toast.success(form.id ? "Product updated" : "Product created");
-      fetchProducts(true);
-    } catch (err) {
-      console.error("Product save failed");
-      setFormError(getErrorMessage(err, "Failed to save product."));
-    } finally {
-      setSaving(false);
-    }
+    saveMutation.mutate({
+      id: form.id,
+      name: form.name || "",
+      category: form.category || "",
+      price: Number(form.price || 0),
+      stock: Number(form.stock || 0),
+      images: normalizedImages,
+      badge: form.badge || null,
+      description: form.description || null,
+      isActive: form.is_active ?? true,
+    });
   }
 
-  function openEdit(p: Product) {
-    setForm({
-      ...p,
-      images: normalizeProductImages(p),
-      image_url: getPrimaryImage(p),
-      is_active: p.is_active ?? true,
-    });
-    setFormError("");
-    setIsModalOpen(true);
+  async function openEdit(p: Product) {
+    if (editingProductId) return;
+    setEditingProductId(p.id);
+    try {
+      const result = await queryClient.fetchQuery(adminProductDetailQueryOptions(p.id));
+      const product = result.product as Product;
+      setForm({
+        ...product,
+        images: normalizeProductImages(product),
+        image_url: getPrimaryImage(product),
+        is_active: product.is_active ?? true,
+      });
+      setFormError("");
+      setIsModalOpen(true);
+    } catch (error) {
+      clientLogger.error("admin.product_detail_failed", error);
+      toast.error("Product details could not be loaded.");
+    } finally {
+      setEditingProductId(null);
+    }
   }
 
   function openNew() {
@@ -211,32 +238,32 @@ function AdminProducts() {
     setIsModalOpen(true);
   }
 
-  // Derived state for filtering
-  const filteredProducts = products.filter((p) => {
-    const matchesSearch =
-      p.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (p.category && p.category.toLowerCase().includes(searchQuery.toLowerCase()));
-    const matchesCategory = filterCategory === "All" || p.category === filterCategory;
-    return matchesSearch && matchesCategory;
-  });
-
-  // Pagination logic
-  const totalPages = Math.ceil(filteredProducts.length / itemsPerPage);
-  const paginatedProducts = filteredProducts.slice(
-    (currentPage - 1) * itemsPerPage,
-    currentPage * itemsPerPage,
-  );
-
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [searchQuery, filterCategory]);
-
-  if (loading) {
+  if (isLoadingProducts) {
     return (
-      <div className="flex h-[80vh] items-center justify-center">
-        <div className="flex flex-col items-center gap-4">
-          <Loader2 className="h-10 w-10 animate-spin text-gold" />
-          <p className="text-sm font-medium text-mute animate-pulse">Loading products...</p>
+      <div className="max-w-7xl mx-auto">
+        <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-6 mb-8">
+          <div>
+            <div className="h-9 w-48 bg-slate-200 rounded-lg animate-pulse mb-2"></div>
+            <div className="h-5 w-72 bg-slate-200 rounded-lg animate-pulse"></div>
+          </div>
+          <div className="h-12 w-full md:w-44 bg-slate-200 rounded-xl animate-pulse"></div>
+        </div>
+        <div className="bg-white rounded-3xl shadow-sm border border-border/50 overflow-hidden mb-8">
+          <div className="p-4 sm:p-6 border-b border-border/50 bg-slate-50/50 flex flex-col sm:flex-row gap-4">
+            <div className="h-11 flex-1 bg-slate-200 rounded-xl animate-pulse"></div>
+            <div className="h-11 sm:w-64 bg-slate-200 rounded-xl animate-pulse"></div>
+          </div>
+          <div className="hidden md:block">
+            <div className="divide-y divide-border/50">
+              {[...Array(5)].map((_, i) => (
+                <div key={i} className="p-6 flex items-center gap-4">
+                  <div className="h-12 w-12 bg-slate-200 rounded-lg animate-pulse"></div>
+                  <div className="h-5 w-48 bg-slate-200 rounded animate-pulse"></div>
+                  <div className="h-5 w-32 bg-slate-200 rounded animate-pulse ml-auto"></div>
+                </div>
+              ))}
+            </div>
+          </div>
         </div>
       </div>
     );
@@ -266,8 +293,8 @@ function AdminProducts() {
             <input
               type="text"
               placeholder="Search products by name..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              value={searchDraft}
+              onChange={(e) => setSearchDraft(e.target.value)}
               className="min-h-11 w-full pl-10 pr-4 bg-white border border-border rounded-xl text-sm focus:outline-none focus:border-gold focus:ring-4 focus:ring-gold/10 transition-all shadow-sm"
             />
           </div>
@@ -275,7 +302,9 @@ function AdminProducts() {
             <Filter className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-mute" />
             <select
               value={filterCategory}
-              onChange={(e) => setFilterCategory(e.target.value)}
+              onChange={(e) =>
+                navigate({ search: (prev) => ({ ...prev, category: e.target.value, page: 1 }) })
+              }
               className="min-h-11 w-full pl-10 pr-10 bg-white border border-border rounded-xl text-sm appearance-none focus:outline-none focus:border-gold focus:ring-4 focus:ring-gold/10 transition-all shadow-sm"
             >
               <option value="All">All Categories</option>
@@ -345,14 +374,19 @@ function AdminProducts() {
                     </span>
                     <div className="flex gap-1">
                       <button
-                        onClick={() => openEdit(p)}
+                        onClick={() => void openEdit(p)}
+                        disabled={editingProductId === p.id}
                         className="grid h-11 w-11 place-items-center text-mute hover:text-gold transition-colors rounded-lg hover:bg-gold/10"
                         aria-label={`Edit ${p.name}`}
                       >
-                        <Edit2 className="h-4 w-4" />
+                        {editingProductId === p.id ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <Edit2 className="h-4 w-4" />
+                        )}
                       </button>
                       <button
-                        onClick={() => handleDelete(p.id)}
+                        onClick={() => setPendingDelete(p)}
                         className="grid h-11 w-11 place-items-center text-mute hover:text-red-500 transition-colors rounded-lg hover:bg-red-50"
                         aria-label={`Delete ${p.name}`}
                       >
@@ -420,14 +454,19 @@ function AdminProducts() {
                   </td>
                   <td className="px-6 py-4 flex justify-end gap-2 whitespace-nowrap">
                     <button
-                      onClick={() => openEdit(p)}
+                      onClick={() => void openEdit(p)}
+                      disabled={editingProductId === p.id}
                       className="grid h-11 w-11 place-items-center text-mute hover:text-gold transition-colors rounded-lg hover:bg-gold/10 opacity-0 group-hover:opacity-100 focus:opacity-100"
                       aria-label={`Edit ${p.name}`}
                     >
-                      <Edit2 className="h-4 w-4" />
+                      {editingProductId === p.id ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Edit2 className="h-4 w-4" />
+                      )}
                     </button>
                     <button
-                      onClick={() => handleDelete(p.id)}
+                      onClick={() => setPendingDelete(p)}
                       className="grid h-11 w-11 place-items-center text-mute hover:text-red-500 transition-colors rounded-lg hover:bg-red-50 opacity-0 group-hover:opacity-100 focus:opacity-100"
                       aria-label={`Delete ${p.name}`}
                     >
@@ -441,7 +480,21 @@ function AdminProducts() {
         </div>
 
         {/* Empty State */}
-        {filteredProducts.length === 0 ? (
+        {loadError ? (
+          <EmptyState
+            icon={Package}
+            title="Products could not be loaded"
+            description={loadError}
+            action={
+              <button
+                onClick={() => queryClient.invalidateQueries({ queryKey: ["admin", "products"] })}
+                className="inline-flex min-h-11 items-center font-medium text-gold hover:text-cocoa"
+              >
+                Try again
+              </button>
+            }
+          />
+        ) : paginatedProducts.length === 0 ? (
           <EmptyState
             icon={Package}
             title="No products found"
@@ -454,8 +507,8 @@ function AdminProducts() {
               searchQuery || filterCategory !== "All" ? (
                 <button
                   onClick={() => {
-                    setSearchQuery("");
-                    setFilterCategory("All");
+                    setSearchDraft("");
+                    navigate({ search: (prev) => ({ ...prev, q: "", category: "All", page: 1 }) });
                   }}
                   className="text-gold font-medium hover:text-cocoa transition-colors"
                 >
@@ -475,9 +528,9 @@ function AdminProducts() {
           <Pagination
             currentPage={currentPage}
             totalPages={totalPages}
-            totalItems={filteredProducts.length}
+            totalItems={totalItems}
             itemsPerPage={itemsPerPage}
-            onPageChange={setCurrentPage}
+            onPageChange={(page) => navigate({ search: (prev) => ({ ...prev, page }) })}
           />
         )}
       </div>
@@ -588,11 +641,17 @@ function AdminProducts() {
                     <label className="text-xs font-semibold text-mute uppercase tracking-wider mb-1.5 block">
                       Product Images
                     </label>
-                    <ImageGalleryUploader
-                      images={form.images || []}
-                      onChange={(images) => setForm({ ...form, images })}
-                      productName={form.name || "Product image"}
-                    />
+                    <Suspense
+                      fallback={
+                        <div className="h-40 animate-pulse rounded-2xl bg-slate-100" aria-hidden />
+                      }
+                    >
+                      <ImageGalleryUploader
+                        images={form.images || []}
+                        onChange={(images) => setForm({ ...form, images })}
+                        productName={form.name || "Product image"}
+                      />
+                    </Suspense>
                   </div>
 
                   <div className="sm:col-span-2">
@@ -637,11 +696,15 @@ function AdminProducts() {
                   </button>
                   <button
                     type="submit"
-                    disabled={saving}
+                    disabled={saveMutation.isPending}
                     className="min-h-11 px-6 bg-cocoa-deep text-cream text-sm font-semibold rounded-xl hover:bg-cocoa disabled:opacity-50 transition-all flex items-center justify-center gap-2 shadow-lg shadow-cocoa/20"
                   >
-                    {saving && <Loader2 className="w-4 h-4 animate-spin" />}
-                    {saving ? "Saving..." : form.id ? "Update Product" : "Create Product"}
+                    {saveMutation.isPending && <Loader2 className="w-4 h-4 animate-spin" />}
+                    {saveMutation.isPending
+                      ? "Saving..."
+                      : form.id
+                        ? "Update Product"
+                        : "Create Product"}
                   </button>
                 </div>
               </form>
@@ -649,6 +712,14 @@ function AdminProducts() {
           </div>
         </div>
       )}
+      <ConfirmDeleteDialog
+        open={Boolean(pendingDelete)}
+        title="Delete product?"
+        description={`This will permanently remove ${pendingDelete?.name || "this product"}. Products linked to existing orders may not be removable.`}
+        pending={deleteMutation.isPending}
+        onOpenChange={(open) => !open && setPendingDelete(null)}
+        onConfirm={handleDelete}
+      />
     </div>
   );
 }

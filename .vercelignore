@@ -1,3 +1,15 @@
+node_modules/
+.git/
+.output/
+.wrangler/
+.insforge/
+.tanstack/
+.tmp-auth-diagnostic/
+.codex-artifacts/
+.artifacts/
+graphify-out/
+ChatGPT Image*.png
+
 scratch/
 tests/
 e2e-test-report.json
@@ -10,6 +22,7 @@ AGENTS.md
 PROJECT.md
 SECURITY.md
 TEST_INFRA.md
+REMEDIATION_LEDGER.md
 
 check-*.js
 fix-*.js
@@ -24,3 +37,4 @@ query-auth.js
 set-admin.js
 set_2_pixels.cjs
 update-password.js
+

@@ -47,5 +47,12 @@ export default tseslint.config(
       "@typescript-eslint/no-unused-vars": "off",
     },
   },
+  {
+    files: ["src/routes/**/*.tsx"],
+    rules: {
+      // TanStack file routes intentionally export both Route metadata and UI components.
+      "react-refresh/only-export-components": "off",
+    },
+  },
   eslintPluginPrettier,
 );

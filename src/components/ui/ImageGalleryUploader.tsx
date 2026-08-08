@@ -13,18 +13,20 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
-import { insforge } from "../../lib/insforge";
+import { getSessionInsforge } from "../../lib/insforge";
 import {
   dedupeProductImages,
   ensurePrimaryImage,
   normalizeProductImages,
-  optimizeImage,
-  IMAGE_UPLOAD_ACCEPT,
-  readSafeImageDimensions,
   sanitizeImageUrl,
   sortProductImages,
-  validateImageUploadFile,
 } from "../../lib/imageUtils";
+import {
+  IMAGE_UPLOAD_ACCEPT,
+  optimizeImage,
+  readSafeImageDimensions,
+  validateImageUploadFile,
+} from "../../lib/imageUpload";
 import { ProductImage } from "../../types";
 
 interface ImageGalleryUploaderProps {
@@ -101,16 +103,26 @@ export function ImageGalleryUploader({
       const storageName = `${makeId("product")}.${safeExtension}`;
       const storagePath = `products/${storageName}`;
 
-      const { data, error } = await insforge.storage
-        .from("uploads")
-        .upload(storagePath, optimizedFile);
+      const sessionInsforge = await getSessionInsforge();
+      let uploadResult: Awaited<
+        ReturnType<ReturnType<typeof sessionInsforge.storage.from>["upload"]>
+      > | null = null;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        uploadResult = await sessionInsforge.storage
+          .from("uploads")
+          .upload(storagePath, optimizedFile);
+        const statusCode = (uploadResult.error as { statusCode?: number } | null)?.statusCode;
+        if (!uploadResult.error || statusCode !== 429 || attempt === 2) break;
+        await new Promise((resolve) => window.setTimeout(resolve, 400 * 2 ** attempt));
+      }
+      const { data, error } = uploadResult || { data: null, error: new Error("Upload failed.") };
 
       updateJob(jobId, { progress: 84 });
 
       if (error) throw error;
 
       const key = data?.key || storagePath;
-      const publicUrl = insforge.storage.from("uploads").getPublicUrl(key).data?.publicUrl;
+      const publicUrl = sessionInsforge.storage.from("uploads").getPublicUrl(key).data?.publicUrl;
       const url = sanitizeImageUrl(publicUrl);
 
       if (!url) {
@@ -192,12 +204,17 @@ export function ImageGalleryUploader({
 
     if (validFiles.length === 0) return;
 
-    const results = await Promise.all(
-      validFiles.map(async ({ file, jobId }) => ({
-        jobId,
-        image: await uploadFile(file, jobId),
-      })),
-    );
+    const results: Array<{ jobId: string; image: ProductImage | null }> = [];
+    let cursor = 0;
+    async function uploadWorker() {
+      while (cursor < validFiles.length) {
+        const index = cursor;
+        cursor += 1;
+        const { file, jobId } = validFiles[index];
+        results[index] = { jobId, image: await uploadFile(file, jobId) };
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(2, validFiles.length) }, () => uploadWorker()));
     const uploaded = results
       .map((result) => result.image)
       .filter((image): image is ProductImage => Boolean(image));

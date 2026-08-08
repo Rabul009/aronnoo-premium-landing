@@ -7,6 +7,7 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 e2e-test-report.json
+.artifacts/
 
 node_modules
 dist
@@ -42,6 +43,12 @@ dist-ssr
 .agent
 .agents
 scratch/
+scratch-*
+replacements.txt
+out.html
+refactor.cjs
+graphify-out/
+.graphifyignore
 .augment
 .claude
 .cline

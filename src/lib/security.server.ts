@@ -1,3 +1,4 @@
+import { publicError } from "./validation.server";
 import { createClient } from "@insforge/sdk";
 import {
   getCookie,
@@ -5,7 +6,9 @@ import {
   getRequestIP,
   getRequestUrl,
 } from "@tanstack/react-start/server";
-import { getAppOrigin, getDatabaseUrl, getPublicInsforgeConfig } from "./env.server";
+import { databasePool } from "./database.server";
+import { getAppOrigin, getPublicInsforgeConfig } from "./env.server";
+import { issueSignedAdminSession, readSignedAdminSession } from "./admin-session.server";
 
 type RateLimitEntry = {
   count: number;
@@ -18,45 +21,6 @@ type AdminUser = {
 };
 
 const rateLimitBuckets = new Map<string, RateLimitEntry>();
-let rateLimitPoolPromise: Promise<import("pg").Pool> | null = null;
-
-const SENSITIVE_KEY_PATTERN =
-  /token|secret|password|authorization|cookie|api[_-]?key|capi|phone|email|address|shipping|customer|recipient|user[_-]?id/i;
-
-export function redactSensitive(value: unknown): unknown {
-  if (value instanceof Error) {
-    return {
-      name: value.name,
-      message: redactSensitive(value.message),
-    };
-  }
-
-  if (Array.isArray(value)) return value.map((item) => redactSensitive(item));
-
-  if (value && typeof value === "object") {
-    return Object.fromEntries(
-      Object.entries(value as Record<string, unknown>).map(([key, val]) => [
-        key,
-        SENSITIVE_KEY_PATTERN.test(key) ? "[REDACTED]" : redactSensitive(val),
-      ]),
-    );
-  }
-
-  if (typeof value === "string") {
-    return value
-      .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]")
-      .replace(/(postgres(?:ql)?:\/\/[^:]+:)[^@]+(@)/gi, "$1[REDACTED]$2")
-      .replace(/anon_[a-f0-9]{24,}/gi, "anon_[REDACTED]")
-      .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[REDACTED_EMAIL]")
-      .replace(/(?:\+?880|0)1[3-9]\d{8}/g, "[REDACTED_PHONE]");
-  }
-
-  return value;
-}
-
-export function logServerError(label: string, error: unknown, details?: Record<string, unknown>) {
-  console.error(label, redactSensitive({ error, details }));
-}
 
 export function getCorrelationId() {
   return (
@@ -68,12 +32,7 @@ export function getRequestAuthToken(fallbackToken?: string | null) {
   const header = getRequestHeader("authorization");
   if (header?.startsWith("Bearer ")) return header.slice("Bearer ".length).trim();
 
-  for (const cookieName of [
-    "aronnoo_admin_session",
-    "insforge_access_token",
-    "access_token",
-    "Authorization",
-  ]) {
+  for (const cookieName of ["insforge_access_token"]) {
     const cookieValue = getCookie(cookieName);
     if (cookieValue) return cookieValue.replace(/^Bearer\s+/i, "").trim();
   }
@@ -81,9 +40,16 @@ export function getRequestAuthToken(fallbackToken?: string | null) {
   return fallbackToken?.trim() || undefined;
 }
 
-export function getRequestIdentity(scope: string, token?: string) {
+export function getRequestIdentity(scope: string, verifiedUserId?: string | null) {
   const ip = getRequestIP({ xForwardedFor: true }) || "unknown-ip";
-  return `${scope}:${token ? `user:${token.slice(-16)}` : `ip:${ip}`}`;
+  const userId =
+    verifiedUserId &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+      verifiedUserId,
+    )
+      ? verifiedUserId
+      : null;
+  return `${scope}:${userId ? `user:${userId}` : `ip:${ip}`}`;
 }
 
 async function hashRateLimitKey(key: string) {
@@ -92,31 +58,28 @@ async function hashRateLimitKey(key: string) {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-async function getRateLimitPool() {
-  if (!rateLimitPoolPromise) {
-    rateLimitPoolPromise = (async () => {
-      const pg = (await import("pg")).default;
-      return new pg.Pool({
-        connectionString: await getDatabaseUrl(),
-        max: 4,
-        idleTimeoutMillis: 10_000,
-        connectionTimeoutMillis: 5_000,
-        allowExitOnIdle: true,
-      });
-    })().catch((error) => {
-      rateLimitPoolPromise = null;
-      throw error;
-    });
+async function resolveAdminCandidate(authToken?: string | null) {
+  const token = getRequestAuthToken(authToken);
+  if (!token) throw new Error("Admin authentication required.");
+
+  const signed = await readSignedAdminSession(token);
+  if (signed) {
+    return { id: signed.userId, token, expiresAt: signed.expiresAt, needsSession: false };
   }
-  return rateLimitPoolPromise;
+
+  const { client } = await createUserScopedInsforge(token);
+  const { data, error } = await client.auth.getCurrentUser();
+  if (error || !data?.user?.id) throw new Error("Admin authentication required.");
+  return { id: data.user.id, email: data.user.email || undefined, token, needsSession: true };
 }
 
 export async function checkRateLimit(key: string, limit: number, windowMs: number) {
   const now = Date.now();
-  const entry = rateLimitBuckets.get(key);
+  const keyHash = await hashRateLimitKey(key);
+  const entry = rateLimitBuckets.get(keyHash);
 
   if (!entry || entry.resetAt <= now) {
-    rateLimitBuckets.set(key, { count: 1, resetAt: now + windowMs });
+    rateLimitBuckets.set(keyHash, { count: 1, resetAt: now + windowMs });
   } else {
     entry.count += 1;
     if (entry.count > limit) {
@@ -130,81 +93,13 @@ export async function checkRateLimit(key: string, limit: number, windowMs: numbe
     }
   }
 
-  const keyHash = await hashRateLimitKey(key);
-  const pool = await getRateLimitPool();
-  const { rows } = await pool.query<{ allowed: boolean }>(
+  const { rows } = await databasePool.query<{ allowed: boolean }>(
     "SELECT public.consume_api_rate_limit($1, $2, $3) AS allowed",
     [keyHash, limit, Math.max(1, Math.ceil(windowMs / 1000))],
   );
   if (!rows[0]?.allowed) {
     throw publicError("Too many requests. Please wait a moment and try again.");
   }
-}
-
-export function validateUuid(value: string | null | undefined, label: string) {
-  if (
-    !value ||
-    !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
-  ) {
-    throw publicError(`${label} is invalid.`);
-  }
-  return value;
-}
-
-export function validateBoundedString(
-  value: unknown,
-  label: string,
-  minLength: number,
-  maxLength: number,
-) {
-  const normalized = String(value ?? "").trim();
-  if (normalized.length < minLength || normalized.length > maxLength) {
-    throw publicError(`${label} is invalid.`);
-  }
-  if (
-    [...normalized].some((character) => {
-      const code = character.charCodeAt(0);
-      return (code < 32 && code !== 9 && code !== 10 && code !== 13) || code === 127;
-    })
-  ) {
-    throw publicError(`${label} contains unsupported characters.`);
-  }
-  return normalized;
-}
-
-export function validateEmail(value: unknown) {
-  const email = validateBoundedString(value, "Email", 3, 254).toLowerCase();
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    throw publicError("Email is invalid.");
-  }
-  return email;
-}
-
-export function safeClientError(error: unknown, fallback: string) {
-  if (error instanceof Error && error.name === "PublicError") return error.message;
-  return fallback;
-}
-
-export function publicError(message: string) {
-  const error = new Error(message);
-  error.name = "PublicError";
-  return error;
-}
-
-export function assertFiniteMoney(value: unknown, label: string) {
-  const amount = Number(value);
-  if (!Number.isFinite(amount) || amount < 0 || amount > 100_000_000) {
-    throw publicError(`${label} is invalid.`);
-  }
-  return Math.round((amount + Number.EPSILON) * 100) / 100;
-}
-
-export function assertPositiveInteger(value: unknown, label: string, max: number) {
-  const number = Number(value);
-  if (!Number.isInteger(number) || number < 1 || number > max) {
-    throw publicError(`${label} is invalid.`);
-  }
-  return number;
 }
 
 export async function createUserScopedInsforge(authToken?: string | null) {
@@ -226,7 +121,9 @@ export async function getRequestUser(authToken?: string | null): Promise<AdminUs
   if (!token) return null;
 
   const { data, error } = await client.auth.getCurrentUser();
-  if (error || !data?.user) return null;
+  if (error || !data?.user) {
+    throw publicError("Your session is invalid or expired. Please sign in again.");
+  }
 
   return {
     id: data.user.id,
@@ -235,25 +132,42 @@ export async function getRequestUser(authToken?: string | null): Promise<AdminUs
 }
 
 export async function assertAdmin(authToken?: string | null) {
-  const { token, client } = await createUserScopedInsforge(authToken);
-  if (!token) throw new Error("Admin authentication required.");
-
-  const { data: authData, error: authError } = await client.auth.getCurrentUser();
-  if (authError || !authData?.user) throw new Error("Admin authentication required.");
-
-  const { data: adminRow, error } = await client.database
-    .from("admins")
-    .select("user_id")
-    .eq("user_id", authData.user.id)
-    .single();
-
-  if (error || !adminRow) throw new Error("Admin access required.");
+  const candidate = await resolveAdminCandidate(authToken);
+  const { rows: adminRows } = await databasePool.query<{ is_admin: boolean }>(
+    "SELECT public.check_is_admin_by_id($1::uuid) AS is_admin",
+    [candidate.id],
+  );
+  if (!adminRows[0]?.is_admin) throw new Error("Admin access required.");
+  const issuedSession = candidate.needsSession
+    ? await issueSignedAdminSession(candidate.id, candidate.token)
+    : null;
 
   return {
-    id: authData.user.id,
-    email: authData.user.email || undefined,
-    token,
+    id: candidate.id,
+    email: candidate.email,
+    token: candidate.token,
+    expiresAt: candidate.expiresAt || issuedSession?.expiresAt,
   };
+}
+
+export async function authorizeAdminRequest(
+  action: string,
+  authToken?: string | null,
+  limit = 180,
+  windowMs = 60_000,
+) {
+  await assertTrustedRequestOrigin();
+  const candidate = await resolveAdminCandidate(authToken);
+  const identityHash = await hashRateLimitKey(getRequestIdentity(action, candidate.id));
+  const { rows } = await databasePool.query<{ is_admin: boolean; allowed: boolean }>(
+    `SELECT * FROM public.check_admin_and_rate_limit($1::uuid, $2, $3, $4)`,
+    [candidate.id, identityHash, limit, Math.max(1, Math.ceil(windowMs / 1_000))],
+  );
+  if (!rows[0]?.is_admin) throw new Error("Admin access required.");
+  if (!rows[0]?.allowed)
+    throw publicError("Too many requests. Please wait a moment and try again.");
+  if (candidate.needsSession) await issueSignedAdminSession(candidate.id, candidate.token);
+  return { id: candidate.id, email: candidate.email, token: candidate.token };
 }
 
 export function getRequestOrigin() {

@@ -1,21 +1,28 @@
 import { createServerFn } from "@tanstack/react-start";
 import crypto from "node:crypto";
-import type { Client } from "pg";
-import { getDatabaseUrl } from "./env.server";
+import type { PoolClient as Client } from "pg";
+import { z } from "zod";
+import { databasePool } from "./database.server";
+import { invalidateAdminSummaryCache } from "./admin-data.server";
 import {
-  assertAdmin,
   assertFiniteMoney,
   assertPositiveInteger,
-  assertTrustedRequestOrigin,
-  checkRateLimit,
-  getRequestIdentity,
-  getRequestUser,
   logServerError,
+  optionalAuthTokenSchema,
+  parseServerInput,
+  plainTextSchema,
   publicError,
   safeClientError,
   validateBoundedString,
   validateEmail,
   validateUuid,
+} from "./validation.server";
+import {
+  assertTrustedRequestOrigin,
+  authorizeAdminRequest,
+  checkRateLimit,
+  getRequestIdentity,
+  getRequestUser,
 } from "./security.server";
 
 interface OrderItemProduct {
@@ -127,11 +134,70 @@ type LockedIncompleteOrder = {
   recovered_order_id: string | null;
 };
 
+const orderItemSchema = z
+  .object({
+    product: z.object({ id: z.string().uuid() }).strict(),
+    quantity: z.coerce.number().int().min(1).max(99),
+  })
+  .strict();
+const checkoutAddressSchema = z
+  .object({
+    fullName: plainTextSchema(2, 160),
+    phone: plainTextSchema(7, 24),
+    address: plainTextSchema(5, 1_000),
+    orderNote: plainTextSchema(0, 500).optional(),
+  })
+  .strict();
+const partialCheckoutAddressSchema = checkoutAddressSchema.partial();
+const quoteCheckoutSchema = z
+  .object({
+    authToken: optionalAuthTokenSchema,
+    items: z.array(orderItemSchema).min(1).max(100),
+    deliveryZoneId: z.string().uuid(),
+    couponCode: plainTextSchema(1, 64).optional(),
+  })
+  .strict();
+const createOrderSchema = quoteCheckoutSchema
+  .extend({
+    totalAmount: z.coerce.number().finite().min(0).max(100_000_000),
+    shippingAddress: checkoutAddressSchema,
+    paymentMethod: z.literal("Cash on Delivery"),
+    checkoutKey: z.string().uuid(),
+    incompleteOrderId: z.string().uuid().optional(),
+    incompleteOrderToken: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/i)
+      .optional(),
+  })
+  .strict();
+const incompleteOrderSchema = z
+  .object({
+    id: z.string().uuid().optional(),
+    clientToken: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/i)
+      .optional(),
+    authToken: optionalAuthTokenSchema,
+    customerName: plainTextSchema(1, 160).optional(),
+    customerEmail: z.string().max(254).optional(),
+    customerPhone: plainTextSchema(1, 24).optional(),
+    items: z.array(orderItemSchema).max(100).optional(),
+    shippingAddress: partialCheckoutAddressSchema.optional(),
+    deliveryZoneId: z.string().uuid().optional(),
+    completeness: z.coerce.number().int().min(0).max(100).optional(),
+  })
+  .strict();
+const recoverySchema = z
+  .object({
+    authToken: optionalAuthTokenSchema,
+    incompleteOrderId: z.string().uuid(),
+    shippingAddress: checkoutAddressSchema,
+    deliveryZoneId: z.string().uuid(),
+  })
+  .strict();
+
 async function createPgClient() {
-  const pg = (await import("pg")).default;
-  const client = new pg.Client({ connectionString: await getDatabaseUrl() });
-  await client.connect();
-  return client;
+  return databasePool.connect();
 }
 
 function hashValue(value: string) {
@@ -431,16 +497,27 @@ function buildCheckoutQuote(
 }
 
 async function decrementStock(client: Client, items: NormalizedItem[]) {
-  for (const item of items) {
-    const result = await client.query(
-      `UPDATE public.products
-       SET stock = stock - $1, updated_at = CURRENT_TIMESTAMP
-       WHERE id = $2 AND stock >= $1`,
-      [item.quantity, item.productId],
-    );
-    if (result.rowCount !== 1) {
-      throw publicError("Product stock changed. Review your cart and try again.");
-    }
+  const payload = JSON.stringify(
+    items.map((item) => ({ product_id: item.productId, quantity: item.quantity })),
+  );
+  const { rows } = await client.query<{ updated_count: string }>(
+    `WITH requested AS (
+       SELECT product_id, quantity
+       FROM jsonb_to_recordset($1::jsonb) AS row(product_id uuid, quantity integer)
+     ), updated AS (
+       UPDATE public.products AS product
+       SET stock = product.stock - requested.quantity,
+           updated_at = CURRENT_TIMESTAMP
+       FROM requested
+       WHERE product.id = requested.product_id
+         AND product.stock >= requested.quantity
+       RETURNING product.id
+     )
+     SELECT count(*)::text AS updated_count FROM updated`,
+    [payload],
+  );
+  if (Number(rows[0]?.updated_count || 0) !== items.length) {
+    throw publicError("Product stock changed. Review your cart and try again.");
   }
 }
 
@@ -562,13 +639,13 @@ async function createIncompleteSnapshot(client: Client, itemsValue: unknown) {
 }
 
 export const quoteCheckout = createServerFn({ method: "POST" })
-  .validator((data: CheckoutQuoteInput) => data)
+  .validator((data: unknown) => parseServerInput(quoteCheckoutSchema, data) as CheckoutQuoteInput)
   .handler(async ({ data }) => {
     let client: Client | null = null;
     try {
       await assertTrustedRequestOrigin();
-      await getRequestUser(data.authToken);
-      await checkRateLimit(getRequestIdentity("checkout-quote", data.authToken), 60, 60_000);
+      const user = await getRequestUser(data.authToken);
+      await checkRateLimit(getRequestIdentity("checkout-quote", user?.id), 60, 60_000);
       const items = normalizeCheckoutItems(data.items);
 
       client = await createPgClient();
@@ -594,18 +671,18 @@ export const quoteCheckout = createServerFn({ method: "POST" })
         error: safeClientError(error, "Checkout total could not be calculated."),
       };
     } finally {
-      if (client) await client.end();
+      client?.release();
     }
   });
 
 export const createOrder = createServerFn({ method: "POST" })
-  .validator((data: CheckoutInput) => data)
+  .validator((data: unknown) => parseServerInput(createOrderSchema, data) as CheckoutInput)
   .handler(async ({ data }) => {
     let client: Client | null = null;
     try {
       await assertTrustedRequestOrigin();
       const user = await getRequestUser(data.authToken);
-      await checkRateLimit(getRequestIdentity("checkout-create", data.authToken), 10, 60_000);
+      await checkRateLimit(getRequestIdentity("checkout-create", user?.id), 10, 60_000);
 
       if (data.paymentMethod !== "Cash on Delivery") {
         throw publicError("Unsupported payment method.");
@@ -672,6 +749,7 @@ export const createOrder = createServerFn({ method: "POST" })
       }
 
       await client.query("COMMIT");
+      invalidateAdminSummaryCache();
       return {
         success: true as const,
         order,
@@ -690,18 +768,20 @@ export const createOrder = createServerFn({ method: "POST" })
             : undefined,
       };
     } finally {
-      if (client) await client.end();
+      client?.release();
     }
   });
 
 export const upsertIncompleteOrder = createServerFn({ method: "POST" })
-  .validator((data: IncompleteOrderInput) => data)
+  .validator(
+    (data: unknown) => parseServerInput(incompleteOrderSchema, data) as IncompleteOrderInput,
+  )
   .handler(async ({ data }) => {
     let client: Client | null = null;
     try {
       await assertTrustedRequestOrigin();
       const user = await getRequestUser(data.authToken);
-      await checkRateLimit(getRequestIdentity("incomplete-order", data.authToken), 60, 60_000);
+      await checkRateLimit(getRequestIdentity("incomplete-order", user?.id), 60, 60_000);
       client = await createPgClient();
 
       const snapshot = await createIncompleteSnapshot(client, data.items);
@@ -795,17 +875,16 @@ export const upsertIncompleteOrder = createServerFn({ method: "POST" })
         error: safeClientError(error, "Incomplete order could not be saved."),
       };
     } finally {
-      if (client) await client.end();
+      client?.release();
     }
   });
 
 export const recoverIncompleteOrder = createServerFn({ method: "POST" })
-  .validator((data: RecoveryInput) => data)
+  .validator((data: unknown) => parseServerInput(recoverySchema, data) as RecoveryInput)
   .handler(async ({ data }) => {
     let client: Client | null = null;
     try {
-      const admin = await assertAdmin(data.authToken);
-      await checkRateLimit(getRequestIdentity("recover-order", admin.token), 20, 60_000);
+      const admin = await authorizeAdminRequest("recover-order", data.authToken, 20, 60_000);
       const incompleteOrderId = validateUuid(data.incompleteOrderId, "Incomplete order");
       const address = normalizeShippingAddress(data.shippingAddress);
       const checkoutKeyHash = hashValue(`recovery:${incompleteOrderId}`);
@@ -855,6 +934,7 @@ export const recoverIncompleteOrder = createServerFn({ method: "POST" })
       if (update.rowCount !== 1) throw publicError("This checkout was already recovered.");
 
       await client.query("COMMIT");
+      invalidateAdminSummaryCache();
       return { success: true as const, order, duplicate: false as const };
     } catch (error: unknown) {
       if (client) await client.query("ROLLBACK").catch(() => undefined);
@@ -866,6 +946,6 @@ export const recoverIncompleteOrder = createServerFn({ method: "POST" })
         error: safeClientError(error, "Incomplete order could not be recovered."),
       };
     } finally {
-      if (client) await client.end();
+      client?.release();
     }
   });

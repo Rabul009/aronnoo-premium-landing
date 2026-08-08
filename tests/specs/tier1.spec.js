@@ -301,7 +301,7 @@ export default [
     async run(insforge, dbClient, context) {
       const { client: customerClient, userId } = await getAuthCustomer(context, dbClient);
       const prodRes = await dbClient.query(
-        "SELECT * FROM products WHERE is_active = true AND stock > 0 LIMIT 1",
+        "SELECT id,name,price,stock,is_active,sku,user_id,image_url,images,category,description,compare_price,badge,created_at FROM products WHERE is_active = true AND stock > 0 LIMIT 1",
       );
       if (prodRes.rowCount === 0) throw new Error("No active product with stock found.");
       const product = prodRes.rows[0];
@@ -340,7 +340,7 @@ export default [
     async run(insforge, dbClient, context) {
       const guestClient = getGuestClient(context);
       const prodRes = await dbClient.query(
-        "SELECT * FROM products WHERE is_active = true AND stock > 0 LIMIT 1",
+        "SELECT id,name,price,stock,is_active,sku,user_id,image_url,images,category,description,compare_price,badge,created_at FROM products WHERE is_active = true AND stock > 0 LIMIT 1",
       );
       if (prodRes.rowCount === 0) throw new Error("No active product with stock found.");
       const product = prodRes.rows[0];
@@ -428,13 +428,15 @@ export default [
     },
     async run(insforge, dbClient, context) {
       const zoneRes = await dbClient.query(
-        "SELECT * FROM delivery_zones WHERE is_active = true LIMIT 1",
+        "SELECT id,name,charge,is_active FROM delivery_zones WHERE is_active = true LIMIT 1",
       );
       if (zoneRes.rowCount === 0) throw new Error("No active delivery zone found.");
       const zone = zoneRes.rows[0];
       const shippingCharge = Number(zone.charge);
 
-      const prodRes = await dbClient.query("SELECT * FROM products WHERE is_active = true LIMIT 1");
+      const prodRes = await dbClient.query(
+        "SELECT id,name,price,stock,is_active,sku,user_id,image_url,images,category,description,compare_price,badge,created_at FROM products WHERE is_active = true LIMIT 1",
+      );
       const product = prodRes.rows[0];
       const subtotal = Number(product.price);
       const expectedTotal = subtotal + shippingCharge;
@@ -735,9 +737,10 @@ export default [
       if (error) throw error;
 
       try {
-        const dbReviewRes = await dbClient.query("SELECT * FROM reviews WHERE id = $1", [
-          review.id,
-        ]);
+        const dbReviewRes = await dbClient.query(
+          "SELECT id,user_id,product_id,rating,comment FROM reviews WHERE id = $1",
+          [review.id],
+        );
         if (dbReviewRes.rowCount === 0) throw new Error("Review not found in database");
       } finally {
         await dbClient.query("DELETE FROM reviews WHERE id = $1", [review.id]);
@@ -916,9 +919,10 @@ export default [
       if (error) throw error;
 
       try {
-        const dbCheck = await dbClient.query("SELECT * FROM wishlists WHERE id = $1", [
-          wishlist.id,
-        ]);
+        const dbCheck = await dbClient.query(
+          "SELECT id,user_id,product_id FROM wishlists WHERE id = $1",
+          [wishlist.id],
+        );
         if (dbCheck.rowCount === 0) throw new Error("Wishlist record not found in DB");
       } finally {
         await dbClient.query("DELETE FROM wishlists WHERE id = $1", [wishlist.id]);
@@ -954,9 +958,10 @@ export default [
           .eq("id", wishlist.id);
         if (deleteErr) throw deleteErr;
 
-        const dbCheck = await dbClient.query("SELECT * FROM wishlists WHERE id = $1", [
-          wishlist.id,
-        ]);
+        const dbCheck = await dbClient.query(
+          "SELECT id,user_id,product_id FROM wishlists WHERE id = $1",
+          [wishlist.id],
+        );
         if (dbCheck.rowCount > 0) throw new Error("Wishlist record was not deleted");
       } finally {
         await dbClient.query("DELETE FROM wishlists WHERE id = $1", [wishlist.id]);
@@ -1082,7 +1087,9 @@ export default [
       tier: 1,
     },
     async run(insforge, dbClient, context) {
-      const prodRes = await dbClient.query("SELECT * FROM products LIMIT 1");
+      const prodRes = await dbClient.query(
+        "SELECT id,name,price,stock,is_active,sku,user_id,image_url,images,category,description,compare_price,badge,created_at FROM products LIMIT 1",
+      );
       const product = prodRes.rows[0];
 
       const insertRes = await dbClient.query(
@@ -1127,7 +1134,9 @@ export default [
         password: "TEST_PASSWORD_REQUIRED",
       });
 
-      const prodRes = await dbClient.query("SELECT * FROM products LIMIT 1");
+      const prodRes = await dbClient.query(
+        "SELECT id,name,price,stock,is_active,sku,user_id,image_url,images,category,description,compare_price,badge,created_at FROM products LIMIT 1",
+      );
       const product = prodRes.rows[0];
 
       const insertRes = await dbClient.query(
@@ -1172,7 +1181,9 @@ export default [
         password: "TEST_PASSWORD_REQUIRED",
       });
 
-      const prodRes = await dbClient.query("SELECT * FROM products LIMIT 1");
+      const prodRes = await dbClient.query(
+        "SELECT id,name,price,stock,is_active,sku,user_id,image_url,images,category,description,compare_price,badge,created_at FROM products LIMIT 1",
+      );
       const product = prodRes.rows[0];
 
       const insertRes = await dbClient.query(
@@ -1212,7 +1223,9 @@ export default [
       tier: 1,
     },
     async run(insforge, dbClient, context) {
-      const prodRes = await dbClient.query("SELECT * FROM products LIMIT 1");
+      const prodRes = await dbClient.query(
+        "SELECT id,name,price,stock,is_active,sku,user_id,image_url,images,category,description,compare_price,badge,created_at FROM products LIMIT 1",
+      );
       const product = prodRes.rows[0];
       const amount = 150.0;
 
@@ -1261,7 +1274,9 @@ export default [
       tier: 1,
     },
     async run(insforge, dbClient, context) {
-      const prodRes = await dbClient.query("SELECT * FROM products LIMIT 1");
+      const prodRes = await dbClient.query(
+        "SELECT id,name,price,stock,is_active,sku,user_id,image_url,images,category,description,compare_price,badge,created_at FROM products LIMIT 1",
+      );
       const product = prodRes.rows[0];
 
       const incRes = await dbClient.query(

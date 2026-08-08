@@ -1,4 +1,6 @@
 import { sendCapiEvent } from "./capi.server";
+import { hasClientMarketingConsent } from "./consent";
+import { clientLogger } from "./logger";
 
 export type TrackingPayload = Record<string, unknown>;
 
@@ -16,18 +18,20 @@ const pendingPurchases = new Set<string>();
 
 // Global typings for tracking pixels
 declare global {
+  type MetaPixelQueue = ((...args: unknown[]) => void) & {
+    callMethod?: (...args: unknown[]) => void;
+    queue: unknown[];
+    push: MetaPixelQueue;
+    loaded: boolean;
+    version: string;
+  };
   interface Window {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    fbq?: any;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    _fbq?: any;
+    fbq?: MetaPixelQueue;
+    _fbq?: MetaPixelQueue;
     _metaPixelIds?: string[];
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    gtag?: (...args: any[]) => void;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    ttq?: any;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    dataLayer?: any[];
+    gtag?: (...args: unknown[]) => void;
+    ttq?: { track?: (...args: unknown[]) => void };
+    dataLayer?: Array<Record<string, unknown>>;
   }
 }
 
@@ -54,6 +58,7 @@ export async function trackEvent({ eventName, payload = {}, eventId, userData }:
   if (typeof window === "undefined") return { eventId: eventId || "", sent: false };
 
   const id = eventId || uuidv4();
+  if (!hasClientMarketingConsent()) return { eventId: id, sent: false };
   let purchaseLockKey: string | null = null;
 
   if (eventName === "Purchase" && payload.order_id) {
@@ -74,7 +79,7 @@ export async function trackEvent({ eventName, payload = {}, eventId, userData }:
       window.fbq("track", eventName, payload, { eventID: id });
       browserEventSent = true;
     } catch {
-      console.error("[Tracking] Meta Pixel event could not be sent.");
+      clientLogger.error("tracking.pixel_failed");
     }
   }
 
@@ -84,7 +89,7 @@ export async function trackEvent({ eventName, payload = {}, eventId, userData }:
       window.gtag("event", eventName, payload);
       browserEventSent = true;
     } catch {
-      console.error("[Tracking] Google event could not be sent.");
+      clientLogger.error("tracking.google_failed");
     }
   }
 
@@ -98,17 +103,17 @@ export async function trackEvent({ eventName, payload = {}, eventId, userData }:
       });
       browserEventSent = true;
     } catch {
-      console.error("[Tracking] DataLayer event could not be sent.");
+      clientLogger.error("tracking.datalayer_failed");
     }
   }
 
   // 4. TikTok Pixel
-  if (window.ttq && window.ttq.track) {
+  if (window.ttq?.track) {
     try {
       window.ttq.track(eventName, payload, { event_id: id });
       browserEventSent = true;
     } catch {
-      console.error("[Tracking] TikTok event could not be sent.");
+      clientLogger.error("tracking.tiktok_failed");
     }
   }
 
@@ -128,21 +133,27 @@ export async function trackEvent({ eventName, payload = {}, eventId, userData }:
       }
     }
 
-    try {
-      const response = await sendCapiEvent({
-        data: {
-          eventName,
-          eventId: id,
-          eventSourceUrl: window.location.href,
-          userAgent,
-          fbp,
-          fbc,
-          customData: payload,
-          userData,
-        },
-      });
-      capiEventSent = response?.success === true;
-    } catch {
+    const currentUrl = window.location.href;
+    if (currentUrl && currentUrl.startsWith("http")) {
+      try {
+        const response = await sendCapiEvent({
+          data: {
+            eventName,
+            eventId: id,
+            eventSourceUrl: currentUrl,
+            userAgent,
+            fbp,
+            fbc,
+            customData: payload,
+            userData,
+          },
+        });
+        capiEventSent = response?.success === true;
+      } catch (err) {
+        clientLogger.error("tracking.capi_failed", err);
+        capiEventSent = false;
+      }
+    } else {
       capiEventSent = false;
     }
   }

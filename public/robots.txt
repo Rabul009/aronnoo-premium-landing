@@ -1,8 +1,0 @@
-User-agent: *
-Allow: /
-Disallow: /admin/
-Disallow: /checkout
-Disallow: /cart
-Disallow: /auth
-
-Sitemap: https://aronnoo.store/sitemap.xml

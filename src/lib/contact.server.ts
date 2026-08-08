@@ -1,14 +1,15 @@
 import { createServerFn } from "@tanstack/react-start";
-import { getDatabaseUrl } from "./env.server";
+import { z } from "zod";
+import { databasePool } from "./database.server";
 import {
-  assertTrustedRequestOrigin,
-  checkRateLimit,
-  getRequestIdentity,
   logServerError,
+  parseServerInput,
+  plainTextSchema,
   safeClientError,
   validateBoundedString,
   validateEmail,
-} from "./security.server";
+} from "./validation.server";
+import { assertTrustedRequestOrigin, checkRateLimit, getRequestIdentity } from "./security.server";
 
 type ContactMessageInput = {
   firstName: string;
@@ -19,8 +20,19 @@ type ContactMessageInput = {
   website?: string;
 };
 
+const contactMessageSchema = z
+  .object({
+    firstName: plainTextSchema(1, 100),
+    lastName: plainTextSchema(1, 100),
+    email: z.string().max(254),
+    subject: plainTextSchema(1, 160).optional(),
+    message: plainTextSchema(10, 5_000),
+    website: z.string().max(200).optional(),
+  })
+  .strict();
+
 export const submitContactMessage = createServerFn({ method: "POST" })
-  .validator((data: ContactMessageInput) => data)
+  .validator((data: unknown) => parseServerInput(contactMessageSchema, data) as ContactMessageInput)
   .handler(async ({ data }) => {
     try {
       await assertTrustedRequestOrigin();
@@ -37,19 +49,12 @@ export const submitContactMessage = createServerFn({ method: "POST" })
         : "Website inquiry";
       const message = validateBoundedString(data.message, "Message", 10, 5000);
 
-      const pg = (await import("pg")).default;
-      const client = new pg.Client({ connectionString: await getDatabaseUrl() });
-      await client.connect();
-      try {
-        await client.query(
-          `INSERT INTO public.contact_messages
-             (first_name, last_name, email, subject, message)
-           VALUES ($1, $2, $3, $4, $5)`,
-          [firstName, lastName, email, subject, message],
-        );
-      } finally {
-        await client.end();
-      }
+      await databasePool.query(
+        `INSERT INTO public.contact_messages
+           (first_name, last_name, email, subject, message)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [firstName, lastName, email, subject, message],
+      );
 
       return { success: true as const };
     } catch (error) {

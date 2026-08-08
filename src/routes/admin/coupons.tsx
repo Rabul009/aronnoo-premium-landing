@@ -1,13 +1,32 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { insforge } from "../../lib/insforge";
+import { useQueryClient, useQuery, useMutation, keepPreviousData } from "@tanstack/react-query";
+import { clientLogger } from "../../lib/logger";
+import { deleteAdminResource, parseAdminRows, saveAdminCoupon } from "../../lib/admin-data.server";
 import { Loader2, Plus, Trash2, Edit2, X, Search, Ticket, CalendarClock, Hash } from "lucide-react";
 import { getErrorMessage } from "../../lib/utils";
 import { Pagination } from "../../components/ui/pagination";
 import { EmptyState } from "../../components/ui/EmptyState";
+import { ConfirmDeleteDialog } from "../../components/ui/ConfirmDeleteDialog";
 import { toast } from "sonner";
+import { useDebouncedValue } from "../../hooks/useDebouncedValue";
+import { adminResourceQueryOptions } from "../../lib/adminQueryOptions";
 
 export const Route = createFileRoute("/admin/coupons")({
+  head: () => ({ meta: [{ title: "Coupons | Store Admin" }] }),
+  validateSearch: (search: Record<string, unknown>) => ({
+    q: typeof search.q === "string" ? search.q : "",
+    page: Math.max(1, Math.floor(Number(search.page) || 1)),
+  }),
+  loaderDeps: ({ search }) => search,
+  loader: ({ context, deps }) =>
+    context.queryClient.ensureQueryData(
+      adminResourceQueryOptions("coupons", {
+        q: deps.q,
+        page: deps.page,
+        pageSize: 15,
+      })
+    ),
   component: AdminCoupons,
 });
 
@@ -26,13 +45,22 @@ type Coupon = {
 };
 
 // ── PERFORMANCE: Global cache for admin coupons ──
-let _cachedAdminCoupons: Coupon[] | null = null;
-
 function AdminCoupons() {
-  const [coupons, setCoupons] = useState<Coupon[]>(_cachedAdminCoupons || []);
-  const [loading, setLoading] = useState(!_cachedAdminCoupons);
-  const [search, setSearch] = useState("");
+  const queryClient = useQueryClient();
+  const search = Route.useSearch();
+  const navigate = useNavigate({ from: Route.fullPath });
+
+  const [searchDraft, setSearchDraft] = useState(search.q);
+  const debouncedSearch = useDebouncedValue(searchDraft, 300);
+
+  useEffect(() => {
+    if (debouncedSearch !== search.q) {
+      navigate({ search: (prev) => ({ ...prev, q: debouncedSearch, page: 1 }) });
+    }
+  }, [debouncedSearch, navigate, search.q]);
+
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<Coupon | null>(null);
   const [form, setForm] = useState<Coupon>({
     code: "",
     type: "percentage",
@@ -43,92 +71,95 @@ function AdminCoupons() {
   });
 
   // Pagination
-  const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 15;
 
-  useEffect(() => {
-    fetchCoupons();
-  }, []);
+  const { data: result, isLoading, isPlaceholderData } = useQuery({
+    ...adminResourceQueryOptions("coupons", {
+      q: search.q,
+      page: search.page,
+      pageSize: itemsPerPage,
+    }),
+    placeholderData: keepPreviousData,
+  });
 
-  async function fetchCoupons(isBackground = false) {
-    if (!isBackground && !_cachedAdminCoupons) setLoading(true);
-    try {
-      const { data, error } = await insforge.database
-        .from("coupons")
-        .select("id,code,type,value,minimum_spend,usage_limit,used_count,is_active,created_at")
-        .order("created_at", { ascending: false });
-      if (error) throw error;
-      if (data) {
-        _cachedAdminCoupons = data as Coupon[];
-        setCoupons(data as Coupon[]);
-      }
-    } catch (err) {
-      console.error("Failed to fetch coupons");
-    } finally {
-      if (!isBackground) setLoading(false);
-    }
-  }
+  const coupons = result?.success ? parseAdminRows<Coupon>(result.rowsJson) : [];
+  const totalItems = result?.success ? result.total : 0;
 
-  async function handleDelete(id: string) {
-    if (!confirm("Delete coupon?")) return;
-    try {
-      const { error } = await insforge.database.from("coupons").delete().eq("id", id);
-      if (error) throw error;
-      fetchCoupons();
-    } catch (err) {
-      console.error("Coupon deletion failed");
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => deleteAdminResource({ data: { resource: "coupons", id } }),
+    onSuccess: (res) => {
+      if (!res.success) throw new Error(res.error);
+      queryClient.invalidateQueries({ queryKey: ["admin", "coupons"] });
+      toast.success("Coupon deleted.");
+      setPendingDelete(null);
+    },
+    onError: (err) => {
+      clientLogger.error("admin.coupon_delete_failed");
       toast.error(getErrorMessage(err, "Failed to delete coupon."));
-    }
+    },
+  });
+
+  async function handleDelete() {
+    if (!pendingDelete?.id || deleteMutation.isPending) return;
+    deleteMutation.mutate(pendingDelete.id);
   }
+
+  const saveMutation = useMutation({
+    mutationFn: (data: any) => saveAdminCoupon({ data }),
+    onSuccess: (res, variables) => {
+      if (!res.success) throw new Error(res.error);
+      queryClient.invalidateQueries({ queryKey: ["admin", "coupons"] });
+      toast.success(variables.id ? "Coupon updated." : "Coupon created.");
+      setIsModalOpen(false);
+    },
+    onError: (err) => {
+      clientLogger.error("admin.coupon_save_failed");
+      toast.error(getErrorMessage(err, "Failed to save coupon."));
+    },
+  });
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    try {
-      const finalForm = { ...form };
-
-      let error;
-      if (finalForm.id) {
-        const res = await insforge.database
-          .from("coupons")
-          .update(finalForm)
-          .eq("id", finalForm.id);
-        error = res.error;
-      } else {
-        const res = await insforge.database.from("coupons").insert([finalForm]);
-        error = res.error;
-      }
-
-      if (error) throw error;
-
-      setIsModalOpen(false);
-      fetchCoupons();
-    } catch (err) {
-      console.error("Coupon save failed");
-      toast.error(getErrorMessage(err, "Failed to save coupon."));
-    }
+    if (saveMutation.isPending) return;
+    saveMutation.mutate({
+      id: form.id,
+      code: form.code,
+      type: form.type,
+      value: form.value,
+      minimumSpend: form.minimum_spend,
+      usageLimit: form.usage_limit,
+      isActive: form.is_active,
+    });
   }
 
-  const filteredCoupons = coupons.filter((c) =>
-    c.code.toLowerCase().includes(search.toLowerCase()),
-  );
+  const totalPages = Math.ceil(totalItems / itemsPerPage);
+  const paginatedCoupons = coupons;
 
-  // Pagination logic
-  const totalPages = Math.ceil(filteredCoupons.length / itemsPerPage);
-  const paginatedCoupons = filteredCoupons.slice(
-    (currentPage - 1) * itemsPerPage,
-    currentPage * itemsPerPage,
-  );
-
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [search]);
-
-  if (loading) {
+  if (isLoading) {
     return (
-      <div className="flex h-[80vh] items-center justify-center">
-        <div className="flex flex-col items-center gap-4">
-          <Loader2 className="h-10 w-10 animate-spin text-gold" />
-          <p className="text-sm font-medium text-mute animate-pulse">Loading coupons...</p>
+      <div className="max-w-7xl mx-auto">
+        <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-6 mb-8">
+          <div>
+            <div className="h-9 w-48 bg-slate-200 rounded-lg animate-pulse mb-2"></div>
+            <div className="h-5 w-64 bg-slate-100 rounded-lg animate-pulse"></div>
+          </div>
+          <div className="h-12 w-full md:w-36 bg-slate-200 rounded-xl animate-pulse"></div>
+        </div>
+        <div className="bg-white rounded-3xl shadow-sm border border-border/50 overflow-hidden mb-8">
+          <div className="p-4 sm:p-6 border-b border-border/50 bg-slate-50/50">
+            <div className="h-11 w-full max-w-md bg-slate-200 rounded-xl animate-pulse"></div>
+          </div>
+          <div className="divide-y divide-border/50">
+            {Array.from({ length: 5 }).map((_, i) => (
+              <div key={i} className="p-5 flex items-center gap-4">
+                <div className="w-10 h-10 rounded-xl bg-slate-200 animate-pulse shrink-0"></div>
+                <div className="flex-1 space-y-2">
+                  <div className="h-5 w-1/4 bg-slate-200 rounded-lg animate-pulse"></div>
+                  <div className="h-4 w-1/3 bg-slate-100 rounded-lg animate-pulse"></div>
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       </div>
     );
@@ -168,8 +199,8 @@ function AdminCoupons() {
             <input
               type="text"
               placeholder="Search by coupon code..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              value={searchDraft}
+              onChange={(e) => setSearchDraft(e.target.value)}
               className="min-h-11 w-full pl-10 pr-4 bg-white border border-border rounded-xl text-sm focus:outline-none focus:border-gold focus:ring-4 focus:ring-gold/10 transition-all shadow-sm max-w-md uppercase"
             />
           </div>
@@ -228,7 +259,7 @@ function AdminCoupons() {
                     <Edit2 className="h-4 w-4" /> Edit
                   </button>
                   <button
-                    onClick={() => c.id && handleDelete(c.id)}
+                    onClick={() => c.id && setPendingDelete(c)}
                     className="flex min-h-11 items-center justify-center gap-2 px-4 bg-red-50 text-red-600 rounded-lg text-sm font-semibold hover:bg-red-100 transition-colors"
                     aria-label={`Delete ${c.code}`}
                   >
@@ -300,7 +331,7 @@ function AdminCoupons() {
                       <Edit2 className="h-4 w-4" />
                     </button>
                     <button
-                      onClick={() => c.id && handleDelete(c.id)}
+                      onClick={() => c.id && setPendingDelete(c)}
                       className="grid h-11 w-11 place-items-center text-mute hover:text-red-500 transition rounded-md hover:bg-red-50"
                       title="Delete"
                     >
@@ -314,19 +345,19 @@ function AdminCoupons() {
         </div>
 
         {/* Empty State */}
-        {filteredCoupons.length === 0 ? (
+        {totalItems === 0 ? (
           <EmptyState
             icon={Ticket}
             title="No coupons found"
             description={
-              search
+              searchDraft
                 ? "No coupons match your current search criteria."
                 : "You haven't created any discount codes yet."
             }
             action={
-              search ? (
+              searchDraft ? (
                 <button
-                  onClick={() => setSearch("")}
+                  onClick={() => setSearchDraft("")}
                   className="text-gold font-medium hover:text-cocoa transition-colors"
                 >
                   Clear search
@@ -352,13 +383,15 @@ function AdminCoupons() {
             }
           />
         ) : (
-          <Pagination
-            currentPage={currentPage}
-            totalPages={totalPages}
-            totalItems={filteredCoupons.length}
-            itemsPerPage={itemsPerPage}
-            onPageChange={setCurrentPage}
-          />
+          <div className={isPlaceholderData ? "opacity-50 pointer-events-none" : ""}>
+            <Pagination
+              currentPage={search.page}
+              totalPages={totalPages}
+              totalItems={totalItems}
+              itemsPerPage={itemsPerPage}
+              onPageChange={(p) => navigate({ search: (prev) => ({ ...prev, page: p }) })}
+            />
+          </div>
         )}
       </div>
 
@@ -501,14 +534,24 @@ function AdminCoupons() {
               <button
                 type="submit"
                 form="coupon-form"
+                disabled={saveMutation.isPending}
                 className="min-h-12 w-full bg-cocoa-deep text-cream text-sm font-bold rounded-xl hover:bg-cocoa active:scale-[0.98] transition-all shadow-sm flex items-center justify-center gap-2"
               >
-                {form.id ? "Save Changes" : "Create Coupon"}
+                {saveMutation.isPending && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+                {saveMutation.isPending ? "Saving..." : form.id ? "Save Changes" : "Create Coupon"}
               </button>
             </div>
           </div>
         </div>
       )}
+      <ConfirmDeleteDialog
+        open={Boolean(pendingDelete)}
+        title="Delete coupon?"
+        description={`This will permanently remove the ${pendingDelete?.code || "selected"} coupon.`}
+        pending={deleteMutation.isPending}
+        onOpenChange={(open) => !open && setPendingDelete(null)}
+        onConfirm={handleDelete}
+      />
     </div>
   );
 }

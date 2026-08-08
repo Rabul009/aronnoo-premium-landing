@@ -3,19 +3,18 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { ShieldCheck, Trash2 } from "lucide-react";
 import { useAuth } from "../lib/auth";
-import { getClientAccessToken } from "../lib/insforge";
 import { deleteMyAppData } from "../lib/privacy.server";
 
 export const Route = createFileRoute("/privacy")({
   head: () => ({
     meta: [
-      { title: "Privacy | Aronnoo Store" },
+      { title: "Privacy | Online Store" },
       {
         name: "description",
-        content: "Learn how Aronnoo Store collects, uses, protects, and deletes customer data.",
+        content: "Learn how the store collects, uses, protects, and deletes customer data.",
       },
     ],
-    links: [{ rel: "canonical", href: "https://aronnoo.store/privacy" }],
+    links: [{ rel: "canonical", href: "/privacy" }],
   }),
   component: PrivacyPage,
 });
@@ -34,7 +33,7 @@ function PrivacyPage() {
     setDeleting(true);
     try {
       const result = await deleteMyAppData({
-        data: { authToken: getClientAccessToken(), confirmation },
+        data: { confirmation },
       });
       if (!result.success) throw new Error(result.error);
       toast.success("Your app data was deleted.");
@@ -58,8 +57,8 @@ function PrivacyPage() {
               Privacy & Data
             </h1>
             <p className="mt-2 text-sm leading-6 text-mute">
-              Aronnoo stores only the ecommerce data needed to run your account, wishlist, abandoned
-              cart recovery, reviews, and order history.
+              The store keeps only the ecommerce data needed to run your account, wishlist,
+              abandoned cart recovery, reviews, and order history.
             </p>
           </div>
         </div>

@@ -26,8 +26,6 @@ export interface Product {
   is_featured?: boolean;
   sku?: string;
   created_at?: string;
-  rating?: number;
-  reviews?: number;
   img?: string;
 }
 

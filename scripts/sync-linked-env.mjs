@@ -6,7 +6,9 @@ function resolveCliEntry() {
   const cacheRoot = resolve(process.env.LOCALAPPDATA || "", "npm-cache", "_npx");
   const candidates = existsSync(cacheRoot)
     ? readdirSync(cacheRoot)
-        .map((entry) => resolve(cacheRoot, entry, "node_modules", "@insforge", "cli", "dist", "index.js"))
+        .map((entry) =>
+          resolve(cacheRoot, entry, "node_modules", "@insforge", "cli", "dist", "index.js"),
+        )
         .filter((entry) => existsSync(entry))
         .sort((left, right) => statSync(right).mtimeMs - statSync(left).mtimeMs)
     : [];

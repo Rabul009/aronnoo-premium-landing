@@ -1,16 +1,23 @@
 import { createServerFn } from "@tanstack/react-start";
 import { getRequestHeader, getRequestIP, getRequestUrl } from "@tanstack/react-start/server";
-import { getAppOrigin, getDatabaseUrl, getOptionalServerEnv, requireServerEnv } from "./env.server";
+import { z } from "zod";
+import { databasePool } from "./database.server";
+import { getAppOrigin, getOptionalServerEnv, requireServerEnv } from "./env.server";
 import {
-  assertAdmin,
-  assertTrustedRequestOrigin,
-  checkRateLimit,
-  getRequestIdentity,
   logServerError,
+  optionalAuthTokenSchema,
+  parseServerInput,
   publicError,
   safeClientError,
   validateBoundedString,
+} from "./validation.server";
+import {
+  assertTrustedRequestOrigin,
+  authorizeAdminRequest,
+  checkRateLimit,
+  getRequestIdentity,
 } from "./security.server";
+import { readVerifiedMarketingConsent } from "./consent.server";
 
 const TOKEN_MASK = "********";
 const ALLOWED_CAPI_EVENTS = new Set([
@@ -40,12 +47,86 @@ type MetaApiResponse = {
   [key: string]: unknown;
 };
 
-async function createPgClient() {
-  const pg = (await import("pg")).default;
-  const client = new pg.Client({ connectionString: await getDatabaseUrl() });
-  await client.connect();
-  return client;
-}
+const capiEventNameSchema = z.enum([
+  "PageView",
+  "ViewContent",
+  "Search",
+  "AddToCart",
+  "InitiateCheckout",
+  "Purchase",
+  "Lead",
+  "CompleteRegistration",
+]);
+const capiCustomDataSchema = z
+  .object({
+    currency: z
+      .string()
+      .regex(/^[A-Z]{3}$/)
+      .optional(),
+    value: z.coerce.number().finite().min(0).max(100_000_000).optional(),
+    content_ids: z.array(z.string().trim().min(1).max(128)).max(100).optional(),
+    contents: z
+      .array(
+        z
+          .object({
+            id: z.string().trim().min(1).max(128),
+            quantity: z.coerce.number().int().min(1).max(999),
+            item_price: z.coerce.number().finite().min(0).max(100_000_000).optional(),
+          })
+          .strict(),
+      )
+      .max(100)
+      .optional(),
+    content_type: z.string().trim().max(200).optional(),
+    content_name: z.string().trim().max(200).optional(),
+    content_category: z.string().trim().max(200).optional(),
+    order_id: z.string().trim().max(200).optional(),
+    search_string: z.string().trim().max(200).optional(),
+    quantity: z.coerce.number().int().min(0).max(10_000).optional(),
+    num_items: z.coerce.number().int().min(0).max(10_000).optional(),
+  })
+  .strict();
+const capiUserDataSchema = z
+  .object({
+    em: z.string().max(254).optional(),
+    ph: z.string().max(40).optional(),
+    fn: z.string().max(100).optional(),
+    ln: z.string().max(100).optional(),
+    ct: z.string().max(100).optional(),
+    st: z.string().max(100).optional(),
+    country: z.string().max(2).optional(),
+    zp: z.string().max(20).optional(),
+  })
+  .strict();
+const capiEventSchema = z
+  .object({
+    eventName: capiEventNameSchema,
+    eventId: z
+      .string()
+      .trim()
+      .min(8)
+      .max(128)
+      .regex(/^[A-Za-z0-9._:-]+$/),
+    eventSourceUrl: z.string().url().max(2_048),
+    userAgent: z.string().max(512).optional(),
+    fbp: z.string().max(250).optional(),
+    fbc: z.string().max(250).optional(),
+    userData: capiUserDataSchema.optional(),
+    customData: capiCustomDataSchema.optional(),
+  })
+  .strict();
+const metaSettingsSchema = z
+  .object({
+    authToken: optionalAuthTokenSchema,
+    pixelEnabled: z.boolean(),
+    pixelId: z.string().max(512),
+    capiEnabled: z.boolean(),
+    capiToken: z.string().max(10_000),
+    testEventCode: z.string().max(128),
+    advancedMatching: z.boolean(),
+    debugLogging: z.boolean(),
+  })
+  .strict();
 
 function sanitizePixelIds(raw: string) {
   return raw
@@ -108,7 +189,16 @@ function sanitizeCustomData(value: CapiCustomData | undefined) {
         .slice(0, 128);
       const quantity = Number(entry.quantity);
       if (!id || !Number.isInteger(quantity) || quantity < 1 || quantity > 999) return [];
-      return [{ id, quantity }];
+      const itemPrice = Number(entry.item_price);
+      return [
+        {
+          id,
+          quantity,
+          ...(Number.isFinite(itemPrice) && itemPrice >= 0 && itemPrice <= 100_000_000
+            ? { item_price: itemPrice }
+            : {}),
+        },
+      ];
     });
   }
   for (const key of ["content_type", "content_name", "content_category", "order_id"] as const) {
@@ -191,25 +281,13 @@ async function assertAllowedEventOrigin(eventSourceUrl: string) {
 }
 
 export const saveMetaSettings = createServerFn({ method: "POST" })
-  .validator(
-    (d: {
-      authToken?: string;
-      pixelEnabled: boolean;
-      pixelId: string;
-      capiEnabled: boolean;
-      capiToken: string;
-      testEventCode: string;
-      advancedMatching: boolean;
-      debugLogging: boolean;
-    }) => d,
-  )
+  .validator((data: unknown) => parseServerInput(metaSettingsSchema, data))
   .handler(async ({ data: payload }): Promise<{ success: boolean; error?: string }> => {
     try {
-      const admin = await assertAdmin(payload.authToken);
-      await checkRateLimit(getRequestIdentity("save-meta-settings", admin.token), 20, 60_000);
+      await authorizeAdminRequest("save-meta-settings", payload.authToken, 20, 60_000);
 
       const encryptionKey = await requireServerEnv("META_CAPI_ENCRYPTION_KEY");
-      const client = await createPgClient();
+      const client = await databasePool.connect();
 
       try {
         const rawPixelIds = payload.pixelId
@@ -310,7 +388,7 @@ export const saveMetaSettings = createServerFn({ method: "POST" })
 
         return { success: true };
       } finally {
-        await client.end();
+        client.release();
       }
     } catch (error) {
       logServerError("Failed to save Meta settings", error);
@@ -319,27 +397,7 @@ export const saveMetaSettings = createServerFn({ method: "POST" })
   });
 
 export const sendCapiEvent = createServerFn({ method: "POST" })
-  .validator(
-    (d: {
-      eventName: string;
-      eventId: string;
-      eventSourceUrl: string;
-      userAgent?: string;
-      fbp?: string;
-      fbc?: string;
-      userData?: {
-        em?: string;
-        ph?: string;
-        fn?: string;
-        ln?: string;
-        ct?: string;
-        st?: string;
-        country?: string;
-        zp?: string;
-      };
-      customData?: CapiCustomData;
-    }) => d,
-  )
+  .validator((data: unknown) => parseServerInput(capiEventSchema, data))
   .handler(async ({ data: payload }) => {
     try {
       if (!ALLOWED_CAPI_EVENTS.has(payload.eventName)) {
@@ -350,14 +408,18 @@ export const sendCapiEvent = createServerFn({ method: "POST" })
       if (!/^[A-Za-z0-9._:-]+$/.test(eventId)) throw publicError("Event ID is invalid.");
       validateBoundedString(payload.eventSourceUrl, "Event source URL", 8, 2048);
 
+      if (!payload.eventSourceUrl.startsWith("http")) {
+        return { success: false, error: "Event source URL is invalid." };
+      }
+
       await assertAllowedEventOrigin(payload.eventSourceUrl);
+      if ((await readVerifiedMarketingConsent()) !== "granted") {
+        return { success: false as const, reason: "Marketing consent is not granted" };
+      }
       await checkRateLimit(getRequestIdentity("capi-event"), 120, 60_000);
 
       const encryptionKey = await requireServerEnv("META_CAPI_ENCRYPTION_KEY");
-      const pg = (await import("pg")).default;
-
-      const client = new pg.Client({ connectionString: await getDatabaseUrl() });
-      await client.connect();
+      const client = await databasePool.connect();
 
       try {
         const res = await client.query(
@@ -460,7 +522,7 @@ export const sendCapiEvent = createServerFn({ method: "POST" })
 
         return { success: true as const };
       } finally {
-        await client.end();
+        client.release();
       }
     } catch (error) {
       logServerError("[CAPI] Failed to send event", error, {

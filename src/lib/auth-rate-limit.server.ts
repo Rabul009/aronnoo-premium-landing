@@ -1,10 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
-import {
-  assertTrustedRequestOrigin,
-  checkRateLimit,
-  getRequestIdentity,
-  validateEmail,
-} from "./security.server";
+import { z } from "zod";
+import { parseServerInput, validateEmail } from "./validation.server";
+import { assertTrustedRequestOrigin, checkRateLimit, getRequestIdentity } from "./security.server";
 
 type CustomerAuthAttempt = {
   action:
@@ -12,8 +9,24 @@ type CustomerAuthAttempt = {
   email: string;
 };
 
+const customerAuthAttemptSchema = z
+  .object({
+    action: z.enum([
+      "signin",
+      "signup",
+      "verify",
+      "resend-verification",
+      "request-reset",
+      "reset-password",
+    ]),
+    email: z.string().max(254),
+  })
+  .strict();
+
 export const checkCustomerAuthRateLimit = createServerFn({ method: "POST" })
-  .validator((data: CustomerAuthAttempt) => data)
+  .validator(
+    (data: unknown) => parseServerInput(customerAuthAttemptSchema, data) as CustomerAuthAttempt,
+  )
   .handler(async ({ data }) => {
     try {
       await assertTrustedRequestOrigin();

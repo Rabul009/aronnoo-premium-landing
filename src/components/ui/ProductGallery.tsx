@@ -59,11 +59,13 @@ export function ProductGallery({ images, productName, badge }: ProductGalleryPro
   }, [activeIndex, displayImages.length, goToImage]);
 
   const openLightbox = useCallback(() => {
-    returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    returnFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setIsLightboxOpen(true);
   }, []);
 
   const closeLightbox = useCallback(() => {
+    setLightboxZoom(1);
     setIsLightboxOpen(false);
   }, []);
 
@@ -138,12 +140,6 @@ export function ProductGallery({ images, productName, badge }: ProductGalleryPro
       returnFocusRef.current = null;
     };
   }, [closeLightbox, isLightboxOpen, nextImage, prevImage]);
-
-  useEffect(() => {
-    if (!isLightboxOpen) {
-      setLightboxZoom(1);
-    }
-  }, [isLightboxOpen]);
 
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();

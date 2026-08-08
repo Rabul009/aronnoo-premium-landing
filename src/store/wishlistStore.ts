@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { insforge } from "../lib/insforge";
+import { clientLogger } from "../lib/logger";
+import { syncWishlist, toggleWishlist as toggleServerWishlist } from "../lib/wishlist.server";
 
 export type WishlistMutationResult = {
   success: boolean;
@@ -26,49 +27,20 @@ export const useWishlistStore = create<WishlistState>()(
         const valid = new Set(validIds);
         set((state) => ({ wishlistIds: state.wishlistIds.filter((id) => valid.has(id)) }));
       },
-      fetchWishlist: async (userId) => {
+      fetchWishlist: async (_userId) => {
         const guestIds = [...get().wishlistIds];
         try {
-          const { data, error } = await insforge.database
-            .from("wishlists")
-            .select("product_id")
-            .eq("user_id", userId);
-          if (error) throw error;
-
-          const serverIds = (data || []).map(
-            (row: Record<string, unknown>) => row.product_id as string,
-          );
-          const candidates = [...new Set([...serverIds, ...guestIds])];
-          if (candidates.length === 0) {
-            set({ wishlistIds: [] });
-            return { success: true, acceptedDelta: 0, quantity: 0 };
-          }
-
-          const { data: activeProducts, error: productError } = await insforge.database
-            .from("products")
-            .select("id")
-            .eq("is_active", true)
-            .in("id", candidates);
-          if (productError) throw productError;
-          const validIds = (activeProducts || []).map(
-            (row: Record<string, unknown>) => row.id as string,
-          );
-          const serverIdSet = new Set(serverIds);
-          const toMerge = validIds.filter((id) => !serverIdSet.has(id));
-          if (toMerge.length > 0) {
-            const { error: mergeError } = await insforge.database
-              .from("wishlists")
-              .insert(toMerge.map((productId) => ({ user_id: userId, product_id: productId })));
-            if (mergeError) throw mergeError;
-          }
-          set({ wishlistIds: validIds });
+          const result = await syncWishlist({ data: { guestProductIds: guestIds } });
+          if (!result.success) throw new Error(result.error);
+          const productIds = result.productIds || [];
+          set({ wishlistIds: productIds });
           return {
             success: true,
-            acceptedDelta: validIds.length - serverIds.length,
-            quantity: validIds.length,
+            acceptedDelta: result.acceptedDelta,
+            quantity: result.quantity,
           };
         } catch {
-          console.error("Failed to fetch or merge wishlist");
+          clientLogger.error("wishlist.fetch_merge_failed");
           return {
             success: false,
             acceptedDelta: 0,
@@ -110,26 +82,15 @@ export const useWishlistStore = create<WishlistState>()(
         });
 
         try {
-          if (isWished) {
-            const { error } = await insforge.database
-              .from("wishlists")
-              .delete()
-              .eq("user_id", userId)
-              .eq("product_id", productId);
-            if (error) throw error;
-          } else {
-            const { error } = await insforge.database
-              .from("wishlists")
-              .insert([{ user_id: userId, product_id: productId }]);
-            if (error) throw error;
-          }
+          const result = await toggleServerWishlist({ data: { productId } });
+          if (!result.success) throw new Error(result.error);
           return {
             success: true,
-            acceptedDelta: isWished ? -1 : 1,
-            quantity: get().wishlistIds.length,
+            acceptedDelta: result.acceptedDelta,
+            quantity: result.quantity,
           };
         } catch {
-          console.error("Wishlist update failed; reverting local state");
+          clientLogger.error("wishlist.mutation_failed");
           set({ wishlistIds: currentState });
           return {
             success: false,

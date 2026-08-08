@@ -1,15 +1,16 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { useWishlistStore } from "../store/wishlistStore";
-import { insforge } from "../lib/insforge";
+import { clientLogger } from "../lib/logger";
 import { Product } from "../types";
 import { ProductCard } from "../components/ProductCard";
 import { useAuth } from "../lib/auth";
+import { getCatalogProducts } from "../lib/catalog.server";
 
 export const Route = createFileRoute("/wishlist")({
   head: () => ({
     meta: [
-      { title: "Your Wishlist | Aronnoo Store" },
+      { title: "Your Wishlist | Online Store" },
       { name: "robots", content: "noindex, nofollow, noarchive" },
     ],
   }),
@@ -30,16 +31,11 @@ function WishlistPage() {
       }
       setLoading(true);
       try {
-        const { data, error } = await insforge.database
-          .from("products")
-          .select("id,name,price,compare_price,category,image_url,images,badge,stock,is_active")
-          .neq("is_active", false)
-          .in("id", wishlistIds);
-
-        if (error) throw error;
-        setProducts(data || []);
+        const result = await getCatalogProducts({ data: { ids: wishlistIds } });
+        if (!result.success) throw new Error(result.error);
+        setProducts(result.products);
       } catch (err) {
-        console.error("Failed to fetch wishlist products");
+        clientLogger.error("wishlist.products_failed");
       } finally {
         setLoading(false);
       }

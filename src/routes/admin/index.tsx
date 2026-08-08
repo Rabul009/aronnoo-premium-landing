@@ -1,17 +1,14 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
-import { insforge } from "../../lib/insforge";
-import {
-  DollarSign,
-  ShoppingBag,
-  Package,
-  TrendingUp,
-  Loader2,
-  ArrowUpRight,
-  ArrowRight,
-} from "lucide-react";
+import { useMemo } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { parseAdminRows } from "../../lib/admin-data.server";
+import { adminResourceQueryOptions } from "../../lib/adminQueryOptions";
+import { DollarSign, ShoppingBag, Package, Clock3, ArrowRight } from "lucide-react";
 
 export const Route = createFileRoute("/admin/")({
+  head: () => ({ meta: [{ title: "Dashboard | Store Admin" }] }),
+  loader: ({ context }) =>
+    context.queryClient.ensureQueryData(adminResourceQueryOptions("dashboard")),
   component: AdminDashboard,
 });
 
@@ -23,75 +20,91 @@ type DashboardOrder = {
   user_id?: string | null;
 };
 
-// ── PERFORMANCE: Global cache for admin dashboard ──
-let _cachedDashboardMetrics: {
-  revenue: number;
+type DashboardMetrics = {
+  deliveredRevenue: number;
   ordersToday: number;
-  totalProducts: number;
+  activeProducts: number;
+  pendingOrders: number;
   recentOrders: DashboardOrder[];
-} | null = null;
+};
+
+const emptyMetrics: DashboardMetrics = {
+  deliveredRevenue: 0,
+  ordersToday: 0,
+  activeProducts: 0,
+  pendingOrders: 0,
+  recentOrders: [],
+};
 
 function AdminDashboard() {
-  const [metrics, setMetrics] = useState(
-    _cachedDashboardMetrics || {
-      revenue: 0,
-      ordersToday: 0,
-      totalProducts: 0,
-      recentOrders: [] as DashboardOrder[],
-    },
-  );
-  const [loading, setLoading] = useState(!_cachedDashboardMetrics);
+  const { data: rawData, isLoading } = useQuery(adminResourceQueryOptions("dashboard"));
 
-  useEffect(() => {
-    async function fetchDashboardData(isBackground = false) {
-      try {
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
+  const metrics: DashboardMetrics = useMemo(() => {
+    if (!rawData?.success || !rawData.rowsJson) return emptyMetrics;
 
-        // Fetch all orders
-        const { data: allOrders } = await insforge.database
-          .from("orders")
-          .select("id,total_amount,created_at,status,user_id")
-          .order("created_at", { ascending: false });
-        const orders = (allOrders || []) as DashboardOrder[];
-        const rev = orders.reduce((sum, o) => sum + Number(o.total_amount), 0);
+    const dashboard = parseAdminRows<{
+      dashboard?: {
+        deliveredRevenue?: number | string;
+        ordersToday?: number | string;
+        pendingOrders?: number | string;
+        activeProductCount?: number | string;
+        recentOrders?: DashboardOrder[];
+      };
+    }>(rawData.rowsJson)[0]?.dashboard as
+      | {
+          deliveredRevenue?: number | string;
+          ordersToday?: number | string;
+          pendingOrders?: number | string;
+          activeProductCount?: number | string;
+          recentOrders?: DashboardOrder[];
+        }
+      | undefined;
 
-        const todaysOrders = orders.filter((o) => new Date(o.created_at) >= today).length;
+    return {
+      deliveredRevenue: Number(dashboard?.deliveredRevenue || 0),
+      ordersToday: Number(dashboard?.ordersToday || 0),
+      activeProducts: Number(dashboard?.activeProductCount || 0),
+      pendingOrders: Number(dashboard?.pendingOrders || 0),
+      recentOrders: dashboard?.recentOrders || [],
+    };
+  }, [rawData]);
 
-        const recent = orders
-          .slice()
-          .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
-          .slice(0, 5);
-
-        // Fetch products count
-        const { count: productCount } = await insforge.database
-          .from("products")
-          .select("id", { count: "exact", head: true });
-
-        const newMetrics = {
-          revenue: rev,
-          ordersToday: todaysOrders,
-          totalProducts: productCount || 0,
-          recentOrders: recent,
-        };
-        _cachedDashboardMetrics = newMetrics;
-        setMetrics(newMetrics);
-      } catch (err) {
-        console.error("Dashboard data could not be loaded");
-      } finally {
-        if (!isBackground) setLoading(false);
-      }
-    }
-
-    fetchDashboardData();
-  }, []);
-
-  if (loading) {
+  if (isLoading) {
     return (
-      <div className="flex h-[80vh] items-center justify-center">
-        <div className="flex flex-col items-center gap-4">
-          <Loader2 className="h-10 w-10 animate-spin text-gold" />
-          <p className="text-sm font-medium text-mute animate-pulse">Loading dashboard...</p>
+      <div className="max-w-7xl mx-auto animate-pulse">
+        {/* Welcome Banner Skeleton */}
+        <div className="bg-slate-200 rounded-3xl h-32 sm:h-40 mb-8" />
+
+        {/* Metric Cards Skeleton */}
+        <div className="grid gap-4 sm:gap-6 grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 mb-8">
+          {[1, 2, 3, 4].map((i) => (
+            <div
+              key={i}
+              className="rounded-3xl border border-border/50 bg-white p-6 h-36 flex flex-col justify-between"
+            >
+              <div className="w-12 h-12 rounded-2xl bg-slate-200" />
+              <div>
+                <div className="h-8 bg-slate-200 rounded w-1/2 mb-2" />
+                <div className="h-4 bg-slate-200 rounded w-3/4" />
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* Recent Orders Skeleton */}
+        <div className="bg-white rounded-3xl shadow-sm border border-border/50 overflow-hidden h-96">
+          <div className="p-6 border-b border-border/50 flex justify-between">
+            <div>
+              <div className="w-40 h-6 bg-slate-200 rounded mb-2" />
+              <div className="w-60 h-4 bg-slate-200 rounded" />
+            </div>
+            <div className="w-20 h-6 bg-slate-200 rounded" />
+          </div>
+          <div className="p-6 space-y-4">
+            {[1, 2, 3, 4].map((i) => (
+              <div key={i} className="h-12 bg-slate-100 rounded" />
+            ))}
+          </div>
         </div>
       </div>
     );
@@ -99,10 +112,9 @@ function AdminDashboard() {
 
   const statCards = [
     {
-      title: "Total Revenue",
-      value: `৳${metrics.revenue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+      title: "Delivered Revenue",
+      value: `৳${metrics.deliveredRevenue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
       icon: DollarSign,
-      trend: "+12%",
       color: "bg-emerald-50 text-emerald-600",
       border: "group-hover:border-emerald-200",
     },
@@ -110,23 +122,20 @@ function AdminDashboard() {
       title: "Orders Today",
       value: metrics.ordersToday.toString(),
       icon: ShoppingBag,
-      trend: "+4%",
       color: "bg-blue-50 text-blue-600",
       border: "group-hover:border-blue-200",
     },
     {
       title: "Active Products",
-      value: metrics.totalProducts.toString(),
+      value: metrics.activeProducts.toString(),
       icon: Package,
-      trend: "+2%",
       color: "bg-amber-50 text-amber-600",
       border: "group-hover:border-amber-200",
     },
     {
-      title: "Conversion Rate",
-      value: "3.2%",
-      icon: TrendingUp,
-      trend: "+0.5%",
+      title: "Pending Orders",
+      value: metrics.pendingOrders.toString(),
+      icon: Clock3,
       color: "bg-purple-50 text-purple-600",
       border: "group-hover:border-purple-200",
     },
@@ -149,10 +158,10 @@ function AdminDashboard() {
 
       {/* Metric Cards */}
       <div className="grid gap-4 sm:gap-6 grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 mb-8">
-        {statCards.map((stat, i) => (
+        {statCards.map((stat) => (
           <div
-            key={i}
-            className={`group bg-white p-6 rounded-3xl shadow-sm hover:shadow-xl hover:-translate-y-1 transition-all duration-300 border border-border/50 flex flex-col relative overflow-hidden cursor-pointer ${stat.border}`}
+            key={stat.title}
+            className={`group relative flex flex-col overflow-hidden rounded-3xl border border-border/50 bg-white p-6 shadow-sm transition-shadow duration-300 hover:shadow-xl ${stat.border}`}
           >
             <div className="flex justify-between items-start mb-6 relative z-10">
               <div
@@ -160,10 +169,6 @@ function AdminDashboard() {
               >
                 <stat.icon className="h-6 w-6" />
               </div>
-              <span className="flex items-center gap-1 text-xs font-bold text-emerald-600 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-100">
-                <ArrowUpRight className="w-3 h-3" />
-                {stat.trend}
-              </span>
             </div>
 
             <div className="relative z-10">

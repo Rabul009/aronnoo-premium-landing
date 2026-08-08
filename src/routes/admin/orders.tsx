@@ -1,7 +1,14 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useState, useMemo } from "react";
-import { retryCourierConsignment, updateOrderStatus } from "../../lib/order-status.server";
-import { getClientAccessToken, insforge } from "../../lib/insforge";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { useMemo, useState } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  bulkUpdateOrderStatus,
+  reconcileCourierConsignment,
+  retryCourierConsignment,
+  updateOrderStatus,
+} from "../../lib/order-status.server";
+import { clientLogger } from "../../lib/logger";
+import { adminOrdersQueryOptions } from "../../lib/adminQueryOptions";
 import { toast } from "sonner";
 import {
   Loader2,
@@ -33,8 +40,43 @@ import { getPrimaryImage } from "../../lib/imageUtils";
 import { EmptyState } from "../../components/ui/EmptyState";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import type { Product } from "../../types";
+import { useDebouncedValue } from "../../hooks/useDebouncedValue";
+import { queryKeys } from "../../lib/queryKeys";
+
+interface OrdersSearch {
+  q: string;
+  page: number;
+  status: string;
+  dateRange: string;
+}
 
 export const Route = createFileRoute("/admin/orders")({
+  head: () => ({ meta: [{ title: "Orders | Store Admin" }] }),
+  validateSearch: (search: Record<string, unknown>): OrdersSearch => ({
+    q: typeof search.q === "string" ? search.q : "",
+    page: Math.max(1, Math.floor(Number(search.page) || 1)),
+    status: typeof search.status === "string" ? search.status : "all",
+    dateRange: typeof search.dateRange === "string" ? search.dateRange : "all",
+  }),
+  loaderDeps: ({ search }) => search,
+  loader: ({ context, deps }) =>
+    context.queryClient.ensureQueryData(
+      adminOrdersQueryOptions({
+        q: deps.q,
+        status: deps.status as
+          | "all"
+          | "flagged"
+          | "trashed"
+          | "pending"
+          | "processing"
+          | "shipped"
+          | "delivered"
+          | "cancelled",
+        dateRange: deps.dateRange as "all" | "day" | "week" | "month" | "year",
+        page: deps.page,
+        pageSize: 15,
+      }),
+    ),
   component: AdminOrders,
 });
 
@@ -65,21 +107,44 @@ type AdminOrder = {
   shipping_address?: string | null;
   status?: string | null;
   tracking_id?: string | null;
+  courier_status?: string | null;
   payment_method?: string | null;
   payment_status?: string | null;
 };
 
-// ── PERFORMANCE: Global cache for admin orders ──
-let _cachedAdminOrders: AdminOrder[] | null = null;
+// Date filter label <-> URL dateRange mapping
+const DATE_FILTER_MAP: Record<string, string> = {
+  Today: "day",
+  "This Week": "week",
+  "This Month": "month",
+  "This Year": "year",
+  "All Time": "all",
+};
+const DATE_RANGE_REVERSE: Record<string, string> = Object.fromEntries(
+  Object.entries(DATE_FILTER_MAP).map(([k, v]) => [v, k]),
+);
 
+// ── PERFORMANCE: TanStack Query-driven admin orders ──
 function AdminOrders() {
-  const [orders, setOrders] = useState<AdminOrder[]>(_cachedAdminOrders || []);
-  const [loading, setLoading] = useState(!_cachedAdminOrders);
-  const [search, setSearch] = useState("");
-  const [dateFilter, setDateFilter] = useState("All Time");
+  const queryClient = useQueryClient();
+  const navigate = useNavigate({ from: Route.fullPath });
+  const search = Route.useSearch();
 
-  // Custom Filter State
-  const [filterType, setFilterType] = useState<string>("all");
+  const { q: searchQuery, page: currentPage, status: filterType, dateRange } = search;
+  const dateFilter = DATE_RANGE_REVERSE[dateRange] || "All Time";
+  const itemsPerPage = 15;
+
+  // Local draft for debounced search
+  const [searchDraft, setSearchDraft] = useState(searchQuery);
+  const debouncedSearch = useDebouncedValue(searchDraft);
+
+  // Sync debounced search to URL
+  useMemo(() => {
+    if (debouncedSearch !== searchQuery) {
+      navigate({ search: (prev) => ({ ...prev, q: debouncedSearch, page: 1 }) });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [debouncedSearch]);
 
   // Modal State
   const [viewingOrder, setViewingOrder] = useState<AdminOrder | null>(null);
@@ -87,59 +152,54 @@ function AdminOrders() {
   // Bulk selection state
   const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
 
-  // Pagination
-  const [currentPage, setCurrentPage] = useState(1);
-  const itemsPerPage = 15;
+  // ── Data query ──
+  const {
+    data: ordersData,
+    isLoading,
+    isPlaceholderData,
+  } = useQuery({
+    ...adminOrdersQueryOptions({
+      q: searchQuery,
+      status: filterType as
+        | "all"
+        | "flagged"
+        | "trashed"
+        | "pending"
+        | "processing"
+        | "shipped"
+        | "delivered"
+        | "cancelled",
+      dateRange: dateRange as "all" | "day" | "week" | "month" | "year",
+      page: currentPage,
+      pageSize: itemsPerPage,
+    }),
+    placeholderData: (prev) => prev,
+  });
 
-  useEffect(() => {
-    fetchOrders();
+  const orders = (ordersData?.items as AdminOrder[]) || [];
+  const totalItems = ordersData?.total || 0;
+  const totalPages = ordersData?.totalPages || 1;
+  const facets = ordersData?.facets || { flaggedCount: 0, cancelledCount: 0, activeRevenue: 0 };
+  const loadError =
+    !ordersData?.success && !isLoading ? ordersData?.error || "Orders could not be loaded." : "";
 
-    const interval = setInterval(() => {
-      if (!document.hidden) {
-        fetchOrders(true);
-      }
-    }, 30000);
+  // ── Navigation helpers ──
+  const setFilterType = (val: string) =>
+    navigate({ search: (prev) => ({ ...prev, status: val, page: 1 }) });
+  const setDateFilter = (label: string) =>
+    navigate({ search: (prev) => ({ ...prev, dateRange: DATE_FILTER_MAP[label] || "all", page: 1 }) });
+  const setCurrentPage = (page: number) =>
+    navigate({ search: (prev) => ({ ...prev, page }) });
 
-    return () => clearInterval(interval);
-  }, []);
-
-  async function fetchOrders(isBackground = false) {
-    if (!isBackground && !_cachedAdminOrders) setLoading(true);
-    try {
-      const { data, error } = await insforge.database
-        .from("orders")
-        .select(
-          "id,created_at,total_amount,items,shipping_address,status,tracking_id,payment_method,payment_status",
-        )
-        .order("created_at", { ascending: false });
-      if (error) throw error;
-      if (data) {
-        _cachedAdminOrders = data as unknown as AdminOrder[];
-        setOrders(data as unknown as AdminOrder[]);
-      }
-    } catch (err) {
-      console.error("Failed to fetch orders");
-    } finally {
-      if (!isBackground) setLoading(false);
-    }
-  }
-
-  async function updateStatus(id: string, newStatus: string) {
-    const originalOrders = [...orders];
-    const originalViewingOrder = viewingOrder ? { ...viewingOrder } : null;
-
-    setOrders((prev) => prev.map((o) => (o.id === id ? { ...o, status: newStatus } : o)));
-    if (viewingOrder && viewingOrder.id === id) {
-      setViewingOrder((prev) => (prev ? { ...prev, status: newStatus } : null));
-    }
-
-    try {
-      const result = await updateOrderStatus({
-        data: { authToken: getClientAccessToken(), orderId: id, status: newStatus },
-      });
+  // ── Mutations ──
+  const statusMutation = useMutation({
+    mutationFn: async ({ id, newStatus }: { id: string; newStatus: string }) => {
+      const result = await updateOrderStatus({ data: { orderId: id, status: newStatus } });
       if (!result.success) throw new Error(result.error || "Failed to update order status.");
-
-      fetchOrders(true);
+      return result;
+    },
+    onSuccess: (result, { id, newStatus }) => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.admin.all });
       if (viewingOrder && viewingOrder.id === id) {
         setViewingOrder((prev) =>
           prev
@@ -147,66 +207,76 @@ function AdminOrders() {
             : null,
         );
       }
-
       if (newStatus === "shipped" && result.order.tracking_id) {
         toast.success("Order shipped. Tracking: " + result.order.tracking_id);
       } else {
         toast.success(`Order status updated to ${newStatus}.`);
       }
-    } catch (err: unknown) {
-      console.error("Failed to update order status");
-      setOrders(originalOrders);
-      setViewingOrder(originalViewingOrder);
+    },
+    onError: (err: unknown) => {
+      clientLogger.error("admin.order_status_failed");
       toast.error(getErrorText(err, "Failed to update order status. Please try again."));
-    }
-  }
-  // Retry courier for shipped orders that are missing tracking codes
-  async function retryCourier(id: string) {
-    const order = orders.find((o) => o.id === id);
-    if (!order) return;
+    },
+  });
 
-    toast.info("Retrying courier consignment...");
-    try {
-      const res = await retryCourierConsignment({
-        data: { authToken: getClientAccessToken(), orderId: id },
-      });
-
-      if (res.success) {
-        toast.success("Courier consignment created! Tracking: " + res.order.tracking_id);
-        fetchOrders(true);
-        if (viewingOrder && viewingOrder.id === id) {
-          setViewingOrder((prev) =>
-            prev ? { ...prev, tracking_id: res.order.tracking_id } : null,
-          );
-        }
-      } else {
-        toast.error("Courier Error: " + (res.error || "Failed to create consignment."));
+  const retryMutation = useMutation({
+    mutationFn: async (id: string) => {
+      const res = await retryCourierConsignment({ data: { orderId: id } });
+      if (!res.success) throw new Error(res.error || "Failed to create consignment.");
+      return res;
+    },
+    onSuccess: (res, id) => {
+      toast.success("Courier consignment created! Tracking: " + res.order.tracking_id);
+      queryClient.invalidateQueries({ queryKey: queryKeys.admin.all });
+      if (viewingOrder && viewingOrder.id === id) {
+        setViewingOrder((prev) =>
+          prev ? { ...prev, tracking_id: res.order.tracking_id } : null,
+        );
       }
-    } catch (err: unknown) {
-      console.error("Courier retry failed");
+    },
+    onError: (err: unknown) => {
+      clientLogger.error("admin.courier_retry_failed");
       toast.error(getErrorText(err, "Failed to retry courier. Please try again."));
-    }
-  }
-  async function updateBulkStatus(newStatus: string) {
-    if (selectedOrderIds.length === 0) return;
-    try {
-      let successCount = 0;
-      let failCount = 0;
-      const failedIds: string[] = [];
+    },
+  });
 
-      for (const id of selectedOrderIds) {
-        try {
-          const res = await updateOrderStatus({
-            data: { authToken: getClientAccessToken(), orderId: id, status: newStatus },
-          });
-          if (!res.success) throw new Error(res.error || `Failed to update order ${id}.`);
-          successCount++;
-        } catch (err) {
-          console.error("Bulk order update failed");
-          failCount++;
-          failedIds.push(id);
-        }
-      }
+  const reconcileMutation = useMutation({
+    mutationFn: async (id: string) => {
+      const result = await reconcileCourierConsignment({ data: { orderId: id } });
+      if (!result.success) throw new Error(result.error || "Courier reconciliation failed.");
+      return result;
+    },
+    onSuccess: () => {
+      toast.success("Courier status reconciled without creating a duplicate consignment.");
+      queryClient.invalidateQueries({ queryKey: queryKeys.admin.all });
+    },
+    onError: (err: unknown) => {
+      toast.error(getErrorText(err, "Courier reconciliation could not be completed."));
+    },
+  });
+
+  const bulkMutation = useMutation({
+    mutationFn: async ({ newStatus }: { newStatus: string }) => {
+      const result = await bulkUpdateOrderStatus({
+        data: {
+          orderIds: selectedOrderIds,
+          status: newStatus as
+            | "pending"
+            | "processing"
+            | "shipped"
+            | "delivered"
+            | "return_requested"
+            | "returned"
+            | "cancelled",
+        },
+      });
+      if (!result.success) throw new Error(result.error);
+      return result;
+    },
+    onSuccess: (result, { newStatus }) => {
+      const successCount = result.succeeded.length;
+      const failCount = result.failed.length;
+      const failedIds = result.failed.map((failure) => failure.id);
 
       if (successCount > 0 && failCount > 0) {
         toast.error(`Bulk update: ${successCount} updated successfully, ${failCount} failed.`);
@@ -217,12 +287,31 @@ function AdminOrders() {
       }
 
       setSelectedOrderIds(failedIds);
-      fetchOrders(true);
-    } catch (err: unknown) {
-      console.error("Failed to update bulk order status");
+      queryClient.invalidateQueries({ queryKey: queryKeys.admin.all });
+    },
+    onError: (err: unknown) => {
+      clientLogger.error("admin.bulk_order_failed");
       toast.error(getErrorText(err, "Failed to update bulk status. Please try again."));
-    }
+    },
+  });
+
+  // Thin wrappers for JSX onClick calls
+  function updateStatus(id: string, newStatus: string) {
+    statusMutation.mutate({ id, newStatus });
   }
+  function retryCourier(id: string) {
+    toast.info("Retrying courier consignment...");
+    retryMutation.mutate(id);
+  }
+  function reconcileCourier(id: string) {
+    toast.info("Checking the courier using this order's stable invoice reference...");
+    reconcileMutation.mutate(id);
+  }
+  function updateBulkStatus(newStatus: string) {
+    if (selectedOrderIds.length === 0) return;
+    bulkMutation.mutate({ newStatus });
+  }
+
   const getCustomerInfo = (address: string | null | undefined) => {
     if (!address)
       return { name: "Guest Customer", phone: "—", fullAddress: "No address provided", note: "" };
@@ -278,74 +367,12 @@ function AdminOrders() {
   };
 
   // Derive metrics for the dynamic action bar
-  const flaggedCount = useMemo(() => {
-    return orders.filter(
-      (o) => getRisk(o, getCustomerInfo(o.shipping_address)).label === "High Risk",
-    ).length;
-  }, [orders]);
+  const flaggedCount = facets.flaggedCount;
+  const trashedCount = facets.cancelledCount;
+  const filteredOrders = orders;
+  const paginatedOrders = orders;
 
-  const trashedCount = useMemo(() => {
-    return orders.filter((o) => o.status === "cancelled").length;
-  }, [orders]);
-
-  const filteredOrders = useMemo(() => {
-    return orders.filter((o) => {
-      const customer = getCustomerInfo(o.shipping_address);
-      const risk = getRisk(o, customer);
-
-      const matchesSearch =
-        o.id.toLowerCase().includes(search.toLowerCase()) ||
-        customer.name.toLowerCase().includes(search.toLowerCase()) ||
-        customer.phone.includes(search);
-
-      let matchesDate = true;
-      const orderDate = new Date(o.created_at).getTime();
-      const now = Date.now();
-
-      if (dateFilter === "Today") {
-        matchesDate = now - orderDate <= 24 * 60 * 60 * 1000;
-      } else if (dateFilter === "This Week") {
-        matchesDate = now - orderDate <= 7 * 24 * 60 * 60 * 1000;
-      } else if (dateFilter === "This Month") {
-        matchesDate = now - orderDate <= 30 * 24 * 60 * 60 * 1000;
-      } else if (dateFilter === "This Year") {
-        matchesDate = now - orderDate <= 365 * 24 * 60 * 60 * 1000;
-      }
-
-      let matchesType = true;
-      if (filterType === "flagged") {
-        matchesType = risk.label === "High Risk";
-      } else if (filterType === "trashed") {
-        matchesType = o.status === "cancelled";
-      } else if (filterType === "all") {
-        matchesType = o.status !== "cancelled"; // Hide cancelled from main view unless specifically requested
-      } else {
-        matchesType = o.status === filterType;
-      }
-
-      return matchesSearch && matchesDate && matchesType;
-    });
-  }, [orders, search, dateFilter, filterType]);
-
-  // Pagination logic
-  const totalPages = Math.ceil(filteredOrders.length / itemsPerPage);
-  const paginatedOrders = filteredOrders.slice(
-    (currentPage - 1) * itemsPerPage,
-    currentPage * itemsPerPage,
-  );
-
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [search, dateFilter, filterType]);
-
-  // Derived Stats
-  const activeRevenue = orders
-    .filter(
-      (o) =>
-        o.status !== "cancelled" &&
-        getRisk(o, getCustomerInfo(o.shipping_address)).label !== "High Risk",
-    )
-    .reduce((acc, curr) => acc + Number(curr.total_amount), 0);
+  const activeRevenue = facets.activeRevenue;
 
   const stats = {
     all: orders.filter((o) => o.status !== "cancelled").length,
@@ -372,12 +399,38 @@ function AdminOrders() {
     );
   };
 
-  if (loading) {
+  if (isLoading) {
     return (
-      <div className="flex h-[80vh] items-center justify-center">
-        <div className="flex flex-col items-center gap-4">
-          <Loader2 className="h-10 w-10 animate-spin text-gold" />
-          <p className="text-sm font-medium text-mute animate-pulse">Loading orders...</p>
+      <div className="max-w-[1400px] mx-auto p-4 sm:p-6 pb-20">
+        {/* Skeleton: Date filters */}
+        <div className="flex items-center gap-3 mb-6 sm:mb-8 pb-2">
+          <div className="w-11 h-11 rounded bg-slate-100 animate-pulse" />
+          {Array.from({ length: 5 }).map((_, i) => (
+            <div key={i} className="h-11 w-24 rounded-full bg-slate-100 animate-pulse" />
+          ))}
+        </div>
+        {/* Skeleton: Stat cards */}
+        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 sm:gap-4 mb-8">
+          {Array.from({ length: 6 }).map((_, i) => (
+            <div key={i} className="rounded-[24px] h-[120px] bg-slate-100 animate-pulse" />
+          ))}
+        </div>
+        {/* Skeleton: Action row */}
+        <div className="flex items-center gap-3 mb-6">
+          {Array.from({ length: 3 }).map((_, i) => (
+            <div key={i} className="h-10 w-28 rounded-full bg-slate-100 animate-pulse" />
+          ))}
+        </div>
+        {/* Skeleton: Table */}
+        <div className="bg-white rounded-[24px] shadow-sm border border-border/50 overflow-hidden">
+          <div className="p-5 border-b border-border/50">
+            <div className="h-12 w-full max-w-xl rounded-full bg-slate-100 animate-pulse" />
+          </div>
+          <div className="divide-y divide-border/50">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <div key={i} className="h-20 bg-slate-50/50 animate-pulse" />
+            ))}
+          </div>
         </div>
       </div>
     );
@@ -562,6 +615,12 @@ function AdminOrders() {
 
       {/* Table Section */}
       <div className="bg-white rounded-[24px] shadow-sm border border-border/50 overflow-hidden relative">
+        {/* Background refresh indicator */}
+        {isPlaceholderData && (
+          <div className="absolute top-0 left-0 right-0 h-0.5 bg-gold/30 overflow-hidden z-10">
+            <div className="h-full w-1/3 bg-gold animate-pulse rounded-full" />
+          </div>
+        )}
         {/* Search Bar */}
         <div className="p-4 sm:p-5 border-b border-border/50">
           <div className="relative max-w-xl">
@@ -569,8 +628,8 @@ function AdminOrders() {
             <input
               type="text"
               placeholder="Search by ID, name, or phone number..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              value={searchDraft}
+              onChange={(e) => setSearchDraft(e.target.value)}
               className="min-h-12 w-full pl-11 pr-4 bg-slate-50/50 border border-slate-200 rounded-full text-sm font-medium focus:outline-none focus:border-gold focus:bg-white focus:ring-4 focus:ring-gold/10 transition-all"
             />
           </div>
@@ -641,7 +700,17 @@ function AdminOrders() {
                           Accept & Ship
                         </DropdownMenu.Item>
 
-                        {o.status === "shipped" && !o.tracking_id && (
+                        {o.courier_status === "reconcile_required" ? (
+                          <DropdownMenu.Item
+                            onClick={() => reconcileCourier(o.id)}
+                            className="flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-medium text-amber-700 outline-none hover:bg-amber-50 hover:text-amber-900"
+                          >
+                            <RotateCw className="h-4 w-4 text-amber-500" />
+                            Reconcile Courier
+                          </DropdownMenu.Item>
+                        ) : o.status === "shipped" &&
+                          !o.tracking_id &&
+                          o.courier_status === "failed" ? (
                           <DropdownMenu.Item
                             onClick={() => retryCourier(o.id)}
                             className="flex items-center gap-2.5 px-3 py-2.5 text-sm font-medium text-amber-700 hover:bg-amber-50 hover:text-amber-900 rounded-lg outline-none cursor-pointer"
@@ -649,7 +718,7 @@ function AdminOrders() {
                             <RotateCw className="w-4 h-4 text-amber-500" />
                             Retry Courier
                           </DropdownMenu.Item>
-                        )}
+                        ) : null}
 
                         <DropdownMenu.Separator className="h-px bg-slate-100 my-1" />
 
@@ -846,7 +915,17 @@ function AdminOrders() {
                               Accept & Ship
                             </DropdownMenu.Item>
 
-                            {o.status === "shipped" && !o.tracking_id && (
+                            {o.courier_status === "reconcile_required" ? (
+                              <DropdownMenu.Item
+                                onClick={() => reconcileCourier(o.id)}
+                                className="flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-medium text-amber-700 outline-none hover:bg-amber-50 hover:text-amber-900"
+                              >
+                                <RotateCw className="h-4 w-4 text-amber-500" />
+                                Reconcile Courier
+                              </DropdownMenu.Item>
+                            ) : o.status === "shipped" &&
+                              !o.tracking_id &&
+                              o.courier_status === "failed" ? (
                               <DropdownMenu.Item
                                 onClick={() => retryCourier(o.id)}
                                 className="flex items-center gap-2.5 px-3 py-2.5 text-sm font-medium text-amber-700 hover:bg-amber-50 hover:text-amber-900 rounded-lg outline-none cursor-pointer"
@@ -854,7 +933,7 @@ function AdminOrders() {
                                 <RotateCw className="w-4 h-4 text-amber-500" />
                                 Retry Courier
                               </DropdownMenu.Item>
-                            )}
+                            ) : null}
 
                             <DropdownMenu.Separator className="h-px bg-slate-100 my-1" />
 
@@ -875,13 +954,27 @@ function AdminOrders() {
             </tbody>
           </table>
 
-          {filteredOrders.length === 0 && (
+          {loadError ? (
+            <EmptyState
+              icon={Package}
+              title="Orders could not be loaded"
+              description={loadError}
+              action={
+                <button
+                  onClick={() => queryClient.invalidateQueries({ queryKey: queryKeys.admin.all })}
+                  className="inline-flex min-h-11 items-center font-medium text-gold hover:text-cocoa"
+                >
+                  Try again
+                </button>
+              }
+            />
+          ) : filteredOrders.length === 0 ? (
             <EmptyState
               icon={Package}
               title="No orders found"
               description="We couldn't find any orders matching your current filters."
             />
-          )}
+          ) : null}
         </div>
 
         {filteredOrders.length > 0 && (
@@ -889,7 +982,7 @@ function AdminOrders() {
             <Pagination
               currentPage={currentPage}
               totalPages={totalPages}
-              totalItems={filteredOrders.length}
+              totalItems={totalItems}
               itemsPerPage={itemsPerPage}
               onPageChange={setCurrentPage}
             />

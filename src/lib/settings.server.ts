@@ -1,18 +1,20 @@
 import { createServerFn } from "@tanstack/react-start";
-import { getDatabaseUrl } from "./env.server";
+import { z } from "zod";
+import { BoundedTtlCache, PUBLIC_CACHE_TTL_MS } from "./cache.server";
+import { databasePool } from "./database.server";
+import { getOptionalServerEnv } from "./env.server";
 import {
-  assertAdmin,
-  assertTrustedRequestOrigin,
-  checkRateLimit,
-  getRequestIdentity,
   logServerError,
+  optionalAuthTokenSchema,
+  parseServerInput,
   publicError,
   safeClientError,
   validateBoundedString,
   validateEmail,
   validateUuid,
-} from "./security.server";
-import { sanitizeTrackingSnippet, trackingSnippetWasChanged } from "./trackingSanitizer";
+} from "./validation.server";
+import { authorizeAdminRequest } from "./security.server";
+import { normalizeTrackingResources } from "./trackingSanitizer";
 
 type StoreSettingsUpdate = {
   id?: string;
@@ -23,6 +25,11 @@ type StoreSettingsUpdate = {
   facebook_url?: string;
   instagram_url?: string;
   youtube_url?: string;
+  return_policy_enabled?: boolean;
+  return_window_days?: number | null;
+  privacy_policy_url?: string;
+  terms_url?: string;
+  shipping_info_url?: string;
   currency?: string;
   maintenance_mode?: boolean;
   theme?: string;
@@ -31,6 +38,35 @@ type StoreSettingsUpdate = {
   tracking_body_code?: string | null;
   tracking_enabled?: boolean;
 };
+
+const adminSettingsReadSchema = z.object({ authToken: optionalAuthTokenSchema }).strict();
+const storeSettingsUpdateSchema = z
+  .object({
+    id: z.string().uuid().optional(),
+    store_name: z.string().max(120).optional(),
+    contact_email: z.string().max(254).optional(),
+    contact_phone: z.string().max(40).optional(),
+    contact_address: z.string().max(500).optional(),
+    facebook_url: z.string().max(500).optional(),
+    instagram_url: z.string().max(500).optional(),
+    youtube_url: z.string().max(500).optional(),
+    return_policy_enabled: z.boolean().optional(),
+    return_window_days: z.coerce.number().int().min(1).max(365).nullable().optional(),
+    privacy_policy_url: z.string().max(500).optional(),
+    terms_url: z.string().max(500).optional(),
+    shipping_info_url: z.string().max(500).optional(),
+    currency: z.string().max(3).optional(),
+    maintenance_mode: z.boolean().optional(),
+    theme: z.enum(["light", "dark"]).optional(),
+    tracking_header_code: z.string().max(20_000).nullable().optional(),
+    tracking_footer_code: z.string().max(20_000).nullable().optional(),
+    tracking_body_code: z.string().max(20_000).nullable().optional(),
+    tracking_enabled: z.boolean().optional(),
+  })
+  .strict();
+const saveStoreSettingsSchema = z
+  .object({ authToken: optionalAuthTokenSchema, settings: storeSettingsUpdateSchema })
+  .strict();
 
 const emptyPublicSettings = {
   store_name: "",
@@ -42,12 +78,50 @@ const emptyPublicSettings = {
   facebook_url: "",
   instagram_url: "",
   youtube_url: "",
+  return_policy_enabled: false,
+  return_window_days: null as number | null,
+  privacy_policy_url: "",
+  terms_url: "",
+  shipping_info_url: "",
   meta_pixel_enabled: false,
   meta_pixel_id: "",
   meta_capi_enabled: false,
   meta_advanced_matching: true,
   tracking_enabled: false,
+  tracking_resources: [] as Array<{
+    tag: "script" | "iframe" | "img";
+    src: string;
+    placement: "head" | "body-start" | "body-end";
+  }>,
+  site_origin: "",
 };
+
+export type PublicStoreSettings = typeof emptyPublicSettings;
+const publicSettingsCache = new BoundedTtlCache<"public-settings", PublicStoreSettings>(
+  PUBLIC_CACHE_TTL_MS,
+  1,
+);
+const adminSettingsCache = new BoundedTtlCache<"admin-settings", AdminStoreSettingsRow | null>(
+  15_000,
+  1,
+);
+
+export function invalidatePublicSettingsCache(): void {
+  publicSettingsCache.invalidateTag("settings");
+  adminSettingsCache.invalidateTag("settings");
+}
+
+async function getPublicSiteOrigin() {
+  const configured = (await getOptionalServerEnv("APP_ORIGIN"))?.trim();
+  if (!configured) return "";
+  try {
+    const url = new URL(configured);
+    const isLocal = url.hostname === "localhost" || url.hostname === "127.0.0.1";
+    return url.protocol === "https:" || (isLocal && url.protocol === "http:") ? url.origin : "";
+  } catch {
+    return "";
+  }
+}
 
 function validateOptionalHttpsUrl(value: unknown, field: string) {
   const raw = String(value || "").trim();
@@ -65,54 +139,87 @@ function validateOptionalHttpsUrl(value: unknown, field: string) {
   return url.toString();
 }
 
-async function createPgClient() {
-  const pg = (await import("pg")).default;
-  const client = new pg.Client({ connectionString: await getDatabaseUrl() });
-  await client.connect();
-  return client;
-}
+type AdminStoreSettingsRow = {
+  id: string;
+  store_name: string;
+  contact_email: string;
+  contact_phone: string;
+  contact_address: string;
+  facebook_url: string;
+  instagram_url: string;
+  youtube_url: string;
+  currency: string;
+  maintenance_mode: boolean;
+  theme: string;
+  return_policy_enabled: boolean;
+  return_window_days: number | null;
+  privacy_policy_url: string;
+  terms_url: string;
+  shipping_info_url: string;
+  meta_pixel_enabled: boolean;
+  meta_pixel_id: string | null;
+  meta_capi_enabled: boolean;
+  meta_test_event_code: string | null;
+  meta_advanced_matching: boolean;
+  meta_debug_logging: boolean;
+  tracking_header_code: string | null;
+  tracking_footer_code: string | null;
+  tracking_body_code: string | null;
+  tracking_enabled: boolean;
+  tracking_resources: Array<{
+    tag: "script" | "iframe" | "img";
+    src: string;
+    placement: "head" | "body-start" | "body-end";
+  }> | null;
+  has_meta_capi_token: boolean;
+};
 
 export const getAdminStoreSettings = createServerFn({ method: "POST" })
-  .validator((data: { authToken?: string }) => data)
+  .validator((data: unknown) => parseServerInput(adminSettingsReadSchema, data))
   .handler(async ({ data }) => {
-    let client: Awaited<ReturnType<typeof createPgClient>> | null = null;
     try {
-      const admin = await assertAdmin(data.authToken);
-      await checkRateLimit(getRequestIdentity("admin-settings-read", admin.token), 60, 60_000);
-      client = await createPgClient();
-      const { rows } = await client.query(`
-        SELECT
-          id, store_name, contact_email, contact_phone, contact_address,
-          facebook_url, instagram_url, youtube_url, currency, maintenance_mode, theme,
-          meta_pixel_enabled, meta_pixel_id, meta_capi_enabled, meta_test_event_code,
-          meta_advanced_matching, meta_debug_logging, tracking_header_code,
-          tracking_footer_code, tracking_body_code, tracking_enabled,
-          (meta_capi_token IS NOT NULL) AS has_meta_capi_token
-        FROM public.store_settings
-        LIMIT 1
-      `);
-      if (!rows[0]) return { success: true as const, settings: null };
+      await authorizeAdminRequest("admin-settings-read", data.authToken, 60, 60_000);
+      const row = await adminSettingsCache.getOrLoad(
+        "admin-settings",
+        async () => {
+          const { rows } = await databasePool.query<AdminStoreSettingsRow>(`
+            SELECT
+              id, store_name, contact_email, contact_phone, contact_address,
+              facebook_url, instagram_url, youtube_url, currency, maintenance_mode, theme,
+              return_policy_enabled, return_window_days, privacy_policy_url, terms_url,
+              shipping_info_url,
+              meta_pixel_enabled, meta_pixel_id, meta_capi_enabled, meta_test_event_code,
+              meta_advanced_matching, meta_debug_logging, tracking_header_code,
+              tracking_footer_code, tracking_body_code, tracking_enabled, tracking_resources,
+              (meta_capi_token IS NOT NULL) AS has_meta_capi_token
+            FROM public.store_settings
+            LIMIT 1
+          `);
+          return rows[0] || null;
+        },
+        ["settings"],
+      );
+      if (!row) return { success: true as const, settings: null };
+      const { has_meta_capi_token: hasCapiToken, ...settings } = row;
       return {
         success: true as const,
         settings: {
-          ...rows[0],
-          meta_capi_token: rows[0].has_meta_capi_token ? "********" : "",
-          has_meta_capi_token: undefined,
+          ...settings,
+          meta_capi_token: hasCapiToken ? "********" : "",
         },
       };
     } catch (error) {
       logServerError("Failed to load admin store settings", error);
       return { success: false as const, error: "Settings could not be loaded." };
-    } finally {
-      if (client) await client.end();
     }
   });
 
-export const getPublicStoreSettings = createServerFn({ method: "GET" }).handler(async () => {
-  let client: Awaited<ReturnType<typeof createPgClient>> | null = null;
-  try {
-    client = await createPgClient();
-    const { rows } = await client.query(`
+export async function readPublicStoreSettings(): Promise<PublicStoreSettings> {
+  return publicSettingsCache.getOrLoad(
+    "public-settings",
+    async () => {
+      const siteOrigin = await getPublicSiteOrigin();
+      const { rows } = await databasePool.query(`
       SELECT
         store_name,
         contact_email,
@@ -123,62 +230,92 @@ export const getPublicStoreSettings = createServerFn({ method: "GET" }).handler(
         facebook_url,
         instagram_url,
         youtube_url,
+        return_policy_enabled,
+        return_window_days,
+        privacy_policy_url,
+        terms_url,
+        shipping_info_url,
         meta_pixel_enabled,
         meta_pixel_id,
         meta_capi_enabled,
         meta_advanced_matching,
-        tracking_enabled
+        tracking_enabled,
+        tracking_resources
       FROM public.public_store_settings
       LIMIT 1
     `);
 
-    const settings = rows[0];
-    if (!settings) return emptyPublicSettings;
+      const settings = rows[0];
+      if (!settings) return { ...emptyPublicSettings, site_origin: siteOrigin };
 
-    return {
-      store_name: settings.store_name || "",
-      contact_email: settings.contact_email || "",
-      contact_phone: settings.contact_phone || "",
-      contact_address: settings.contact_address || "",
-      currency: settings.currency || "BDT",
-      maintenance_mode: Boolean(settings.maintenance_mode),
-      facebook_url: settings.facebook_url || "",
-      instagram_url: settings.instagram_url || "",
-      youtube_url: settings.youtube_url || "",
-      meta_pixel_enabled: Boolean(settings.meta_pixel_enabled),
-      meta_pixel_id: settings.meta_pixel_id || "",
-      meta_capi_enabled: Boolean(settings.meta_capi_enabled),
-      meta_advanced_matching: Boolean(settings.meta_advanced_matching),
-      tracking_enabled: Boolean(settings.tracking_enabled),
-    };
+      return {
+        store_name: settings.store_name || "",
+        contact_email: settings.contact_email || "",
+        contact_phone: settings.contact_phone || "",
+        contact_address: settings.contact_address || "",
+        currency: settings.currency || "BDT",
+        maintenance_mode: Boolean(settings.maintenance_mode),
+        facebook_url: settings.facebook_url || "",
+        instagram_url: settings.instagram_url || "",
+        youtube_url: settings.youtube_url || "",
+        return_policy_enabled: Boolean(settings.return_policy_enabled),
+        return_window_days: settings.return_window_days
+          ? Number(settings.return_window_days)
+          : null,
+        privacy_policy_url: settings.privacy_policy_url || "",
+        terms_url: settings.terms_url || "",
+        shipping_info_url: settings.shipping_info_url || "",
+        meta_pixel_enabled: Boolean(settings.meta_pixel_enabled),
+        meta_pixel_id: settings.meta_pixel_id || "",
+        meta_capi_enabled: Boolean(settings.meta_capi_enabled),
+        meta_advanced_matching: Boolean(settings.meta_advanced_matching),
+        tracking_enabled: Boolean(settings.tracking_enabled),
+        tracking_resources: Array.isArray(settings.tracking_resources)
+          ? settings.tracking_resources
+          : [],
+        site_origin: siteOrigin,
+      };
+    },
+    ["settings"],
+  );
+}
+
+export const getPublicStoreSettings = createServerFn({ method: "GET" }).handler(async () => {
+  try {
+    return await readPublicStoreSettings();
   } catch (error) {
     logServerError("Failed to load public store settings", error);
     return emptyPublicSettings;
-  } finally {
-    if (client) await client.end();
   }
 });
 
 export const saveStoreSettings = createServerFn({ method: "POST" })
-  .validator((d: { authToken?: string; settings: StoreSettingsUpdate }) => d)
+  .validator(
+    (data: unknown) =>
+      parseServerInput(saveStoreSettingsSchema, data) as {
+        authToken?: string;
+        settings: StoreSettingsUpdate;
+      },
+  )
   .handler(async ({ data }) => {
-    let client: Awaited<ReturnType<typeof createPgClient>> | null = null;
     try {
-      await assertTrustedRequestOrigin();
-      const admin = await assertAdmin(data.authToken);
-      await checkRateLimit(getRequestIdentity("admin-settings-save", admin.token), 20, 60_000);
+      await authorizeAdminRequest("admin-settings-save", data.authToken, 20, 60_000);
 
       const settings = data.settings;
-      for (const snippet of [
+      const trackingResources = normalizeTrackingResources([
+        { code: settings.tracking_header_code, placement: "head" },
+        { code: settings.tracking_body_code, placement: "body-start" },
+        { code: settings.tracking_footer_code, placement: "body-end" },
+      ]);
+      const hasTrackingInput = [
         settings.tracking_header_code,
         settings.tracking_body_code,
         settings.tracking_footer_code,
-      ]) {
-        if (trackingSnippetWasChanged(snippet)) {
-          throw publicError(
-            "Tracking code may only contain approved external script, image, or iframe URLs.",
-          );
-        }
+      ].some((snippet) => Boolean(snippet?.trim()));
+      if (hasTrackingInput && trackingResources.length === 0) {
+        throw publicError(
+          "Tracking resources must be approved HTTPS script, image, or iframe URLs.",
+        );
       }
 
       const storeName = validateBoundedString(settings.store_name, "Store name", 1, 120);
@@ -192,19 +329,34 @@ export const saveStoreSettings = createServerFn({ method: "POST" })
       const facebookUrl = validateOptionalHttpsUrl(settings.facebook_url, "Facebook URL");
       const instagramUrl = validateOptionalHttpsUrl(settings.instagram_url, "Instagram URL");
       const youtubeUrl = validateOptionalHttpsUrl(settings.youtube_url, "YouTube URL");
+      const privacyPolicyUrl = validateOptionalHttpsUrl(
+        settings.privacy_policy_url,
+        "Privacy policy URL",
+      );
+      const termsUrl = validateOptionalHttpsUrl(settings.terms_url, "Terms URL");
+      const shippingInfoUrl = validateOptionalHttpsUrl(
+        settings.shipping_info_url,
+        "Shipping information URL",
+      );
+      const returnPolicyEnabled = Boolean(settings.return_policy_enabled);
+      const returnWindowDays = returnPolicyEnabled ? Number(settings.return_window_days) : null;
+      if (
+        returnPolicyEnabled &&
+        (returnWindowDays === null ||
+          !Number.isInteger(returnWindowDays) ||
+          returnWindowDays < 1 ||
+          returnWindowDays > 365)
+      ) {
+        throw publicError("Return window must be between 1 and 365 days.");
+      }
       const currency = String(settings.currency || "BDT").toUpperCase();
       if (!/^[A-Z]{3}$/.test(currency)) throw publicError("Currency is invalid.");
       const theme = String(settings.theme || "light");
       if (!new Set(["light", "dark"]).has(theme)) throw publicError("Theme is invalid.");
 
-      const trackingHeader = sanitizeTrackingSnippet(settings.tracking_header_code);
-      const trackingBody = sanitizeTrackingSnippet(settings.tracking_body_code);
-      const trackingFooter = sanitizeTrackingSnippet(settings.tracking_footer_code);
-      client = await createPgClient();
-
       if (settings.id) {
         validateUuid(settings.id, "Settings record");
-        const { rows } = await client.query(
+        const { rows } = await databasePool.query(
           `
             UPDATE public.store_settings
             SET
@@ -218,13 +370,19 @@ export const saveStoreSettings = createServerFn({ method: "POST" })
               currency = $8,
               maintenance_mode = $9,
               theme = $10,
-              tracking_header_code = $11,
-              tracking_footer_code = $12,
-              tracking_body_code = $13,
-              tracking_enabled = $14,
+              return_policy_enabled = $11,
+              return_window_days = $12,
+              privacy_policy_url = $13,
+              terms_url = $14,
+              shipping_info_url = $15,
+              tracking_header_code = NULL,
+              tracking_footer_code = NULL,
+              tracking_body_code = NULL,
+              tracking_resources = $16::jsonb,
+              tracking_enabled = $17,
               updated_at = CURRENT_TIMESTAMP
-            WHERE id = $15
-            RETURNING id, tracking_header_code, tracking_footer_code, tracking_body_code
+            WHERE id = $18
+            RETURNING id, tracking_resources
           `,
           [
             storeName,
@@ -237,17 +395,21 @@ export const saveStoreSettings = createServerFn({ method: "POST" })
             currency,
             Boolean(settings.maintenance_mode),
             theme,
-            trackingHeader || null,
-            trackingFooter || null,
-            trackingBody || null,
+            returnPolicyEnabled,
+            returnWindowDays,
+            privacyPolicyUrl || null,
+            termsUrl || null,
+            shippingInfoUrl || null,
+            JSON.stringify(trackingResources),
             Boolean(settings.tracking_enabled),
             settings.id,
           ],
         );
+        invalidatePublicSettingsCache();
         return { success: true as const, settings: rows[0] };
       }
 
-      const { rows } = await client.query(
+      const { rows } = await databasePool.query(
         `
           INSERT INTO public.store_settings (
             store_name,
@@ -260,13 +422,16 @@ export const saveStoreSettings = createServerFn({ method: "POST" })
             currency,
             maintenance_mode,
             theme,
-            tracking_header_code,
-            tracking_footer_code,
-            tracking_body_code,
+            return_policy_enabled,
+            return_window_days,
+            privacy_policy_url,
+            terms_url,
+            shipping_info_url,
+            tracking_resources,
             tracking_enabled
           )
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-          RETURNING id, tracking_header_code, tracking_footer_code, tracking_body_code
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb, $17)
+          RETURNING id, tracking_resources
         `,
         [
           storeName,
@@ -279,13 +444,17 @@ export const saveStoreSettings = createServerFn({ method: "POST" })
           currency,
           Boolean(settings.maintenance_mode),
           theme,
-          trackingHeader || null,
-          trackingFooter || null,
-          trackingBody || null,
+          returnPolicyEnabled,
+          returnWindowDays,
+          privacyPolicyUrl || null,
+          termsUrl || null,
+          shippingInfoUrl || null,
+          JSON.stringify(trackingResources),
           Boolean(settings.tracking_enabled),
         ],
       );
 
+      invalidatePublicSettingsCache();
       return { success: true as const, settings: rows[0] };
     } catch (error) {
       logServerError("Failed to save store settings", error);
@@ -293,7 +462,5 @@ export const saveStoreSettings = createServerFn({ method: "POST" })
         success: false as const,
         error: safeClientError(error, "Settings could not be saved."),
       };
-    } finally {
-      if (client) await client.end();
     }
   });

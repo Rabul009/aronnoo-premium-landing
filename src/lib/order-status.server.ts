@@ -1,18 +1,23 @@
 import { createServerFn } from "@tanstack/react-start";
 import crypto from "node:crypto";
-import type { Client } from "pg";
-import { getDatabaseUrl } from "./env.server";
-import { CourierError, createSteadfastConsignment } from "./courier.server";
+import type { PoolClient as Client } from "pg";
+import { z } from "zod";
+import { databasePool } from "./database.server";
+import { invalidateAdminSummaryCache } from "./admin-data.server";
 import {
-  assertAdmin,
-  assertTrustedRequestOrigin,
-  checkRateLimit,
-  getRequestIdentity,
+  CourierError,
+  createSteadfastConsignment,
+  lookupSteadfastConsignmentByInvoice,
+} from "./courier.server";
+import {
   logServerError,
+  optionalAuthTokenSchema,
+  parseServerInput,
   publicError,
   safeClientError,
   validateUuid,
-} from "./security.server";
+} from "./validation.server";
+import { authorizeAdminRequest } from "./security.server";
 
 const VALID_STATUSES = new Set([
   "pending",
@@ -34,6 +39,32 @@ const ALLOWED_TRANSITIONS: Record<string, Set<string>> = {
   cancelled: new Set(["cancelled"]),
 };
 
+const orderStatusSchema = z
+  .object({
+    authToken: optionalAuthTokenSchema,
+    orderId: z.string().uuid(),
+    status: z.enum([
+      "pending",
+      "processing",
+      "shipped",
+      "delivered",
+      "return_requested",
+      "returned",
+      "cancelled",
+    ]),
+  })
+  .strict();
+const courierOrderSchema = z
+  .object({ authToken: optionalAuthTokenSchema, orderId: z.string().uuid() })
+  .strict();
+const bulkOrderStatusSchema = z
+  .object({
+    authToken: optionalAuthTokenSchema,
+    orderIds: z.array(z.string().uuid()).min(1).max(50),
+    status: orderStatusSchema.shape.status,
+  })
+  .strict();
+
 type OrderRow = {
   id: string;
   user_id: string | null;
@@ -51,10 +82,7 @@ type OrderRow = {
 };
 
 async function createPgClient() {
-  const pg = (await import("pg")).default;
-  const client = new pg.Client({ connectionString: await getDatabaseUrl() });
-  await client.connect();
-  return client;
+  return databasePool.connect();
 }
 
 async function lockOrder(client: Client, orderId: string) {
@@ -83,7 +111,7 @@ function assertTransition(order: OrderRow, nextStatus: string) {
 function normalizedOrderItems(value: unknown) {
   if (!Array.isArray(value)) throw new Error("Stored order items are invalid.");
   return value.map((item) => {
-    const record = item as { product?: { id?: unknown }; quantity?: unknown };
+    const record = item as { product?: { id?: string | null }; quantity?: unknown };
     const productId = validateUuid(record.product?.id, "Stored product");
     const quantity = Number(record.quantity);
     if (!Number.isInteger(quantity) || quantity <= 0 || quantity > 99) {
@@ -95,13 +123,27 @@ function normalizedOrderItems(value: unknown) {
 
 async function releaseInventoryOnce(client: Client, order: OrderRow) {
   if (order.inventory_released_at) return;
-  for (const item of normalizedOrderItems(order.items)) {
-    await client.query(
-      `UPDATE public.products
-       SET stock = stock + $1, updated_at = CURRENT_TIMESTAMP
-       WHERE id = $2`,
-      [item.quantity, item.productId],
-    );
+  const items = normalizedOrderItems(order.items);
+  const payload = JSON.stringify(
+    items.map((item) => ({ product_id: item.productId, quantity: item.quantity })),
+  );
+  const { rows } = await client.query<{ updated_count: string }>(
+    `WITH requested AS (
+       SELECT product_id, quantity
+       FROM jsonb_to_recordset($1::jsonb) AS row(product_id uuid, quantity integer)
+     ), updated AS (
+       UPDATE public.products AS product
+       SET stock = product.stock + requested.quantity,
+           updated_at = CURRENT_TIMESTAMP
+       FROM requested
+       WHERE product.id = requested.product_id
+       RETURNING product.id
+     )
+     SELECT count(*)::text AS updated_count FROM updated`,
+    [payload],
+  );
+  if (Number(rows[0]?.updated_count || 0) !== items.length) {
+    throw new Error("Stored order inventory could not be restored completely.");
   }
   await client.query(
     `UPDATE public.orders
@@ -178,7 +220,7 @@ async function updateLocalStatus(orderId: string, status: string, adminId: strin
     await client.query("ROLLBACK").catch(() => undefined);
     throw error;
   } finally {
-    await client.end();
+    client.release();
   }
 }
 
@@ -199,7 +241,7 @@ async function markCourierFailure(orderId: string, attemptId: string, error: unk
       ],
     );
   } finally {
-    await client.end();
+    client.release();
   }
 }
 
@@ -255,7 +297,7 @@ async function createCourierOutsideTransaction(
     await claimClient.query("ROLLBACK").catch(() => undefined);
     throw error;
   } finally {
-    await claimClient.end();
+    claimClient.release();
   }
 
   let consignment: Awaited<ReturnType<typeof createSteadfastConsignment>>;
@@ -293,9 +335,104 @@ async function createCourierOutsideTransaction(
     return rows[0];
   } catch (error) {
     await finalizeClient.query("ROLLBACK").catch(() => undefined);
+    await markCourierFailure(
+      orderId,
+      attemptId,
+      new CourierError(
+        "Courier was created but local finalization failed; reconcile the invoice.",
+        true,
+      ),
+    ).catch(() => undefined);
+    throw publicError("Courier creation needs reconciliation before this order can be retried.");
+  } finally {
+    finalizeClient.release();
+  }
+}
+
+async function reconcileCourierOrder(orderId: string, adminId: string) {
+  validateUuid(orderId, "Order");
+  const snapshotClient = await createPgClient();
+  try {
+    await snapshotClient.query("BEGIN");
+    await lockOrder(snapshotClient, orderId);
+    await snapshotClient.query("COMMIT");
+  } catch (error) {
+    await snapshotClient.query("ROLLBACK").catch(() => undefined);
     throw error;
   } finally {
-    await finalizeClient.end();
+    snapshotClient.release();
+  }
+
+  const lookup = await lookupSteadfastConsignmentByInvoice(orderId);
+  if (!lookup.found) {
+    const pendingClient = await createPgClient();
+    try {
+      await pendingClient.query(
+        `UPDATE public.orders
+         SET courier_status = 'reconcile_required',
+             courier_error = 'No provider consignment was found yet; retry reconciliation before creation.',
+             courier_updated_at = CURRENT_TIMESTAMP,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1`,
+        [orderId],
+      );
+    } finally {
+      pendingClient.release();
+    }
+    throw publicError("No courier consignment was found yet. Retry reconciliation later.");
+  }
+
+  const finalizeClient = await createPgClient();
+  try {
+    await finalizeClient.query("BEGIN");
+    const current = await lockOrder(finalizeClient, orderId);
+    const fromStatus = current.status || "processing";
+    const nextStatus =
+      lookup.state === "delivered"
+        ? "delivered"
+        : lookup.state === "returned"
+          ? "returned"
+          : lookup.state === "cancelled"
+            ? "return_requested"
+            : lookup.state === "pending" || lookup.state === "shipped"
+              ? "shipped"
+              : fromStatus;
+
+    if (nextStatus === "returned" && fromStatus !== "returned") {
+      await releaseInventoryOnce(finalizeClient, current);
+    }
+
+    const { rows } = await finalizeClient.query(
+      `UPDATE public.orders
+       SET status = $1,
+           tracking_id = COALESCE($2, tracking_id),
+           courier_consignment_id = COALESCE($3, courier_consignment_id),
+           courier_status = 'created', courier_error = NULL,
+           courier_updated_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+       WHERE id = $4
+       RETURNING id, status, tracking_id, courier_status`,
+      [nextStatus, lookup.trackingCode, lookup.consignmentId, orderId],
+    );
+    await recordTransition(
+      finalizeClient,
+      orderId,
+      fromStatus,
+      nextStatus,
+      adminId,
+      lookup.providerStatus ? `Courier status: ${lookup.providerStatus}` : undefined,
+    );
+    await finalizeClient.query("COMMIT");
+    return rows[0] as {
+      id: string;
+      status: string;
+      tracking_id: string | null;
+      courier_status: string;
+    };
+  } catch (error) {
+    await finalizeClient.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  } finally {
+    finalizeClient.release();
   }
 }
 
@@ -308,13 +445,12 @@ async function updateOrderStatusTransaction(orderId: string, status: string, adm
 }
 
 export const updateOrderStatus = createServerFn({ method: "POST" })
-  .validator((d: { authToken?: string; orderId: string; status: string }) => d)
+  .validator((data: unknown) => parseServerInput(orderStatusSchema, data))
   .handler(async ({ data }) => {
     try {
-      await assertTrustedRequestOrigin();
-      const admin = await assertAdmin(data.authToken);
-      await checkRateLimit(getRequestIdentity("order-status", admin.token), 120, 60_000);
+      const admin = await authorizeAdminRequest("order-status", data.authToken, 120, 60_000);
       const order = await updateOrderStatusTransaction(data.orderId, data.status, admin.id);
+      invalidateAdminSummaryCache();
       return { success: true as const, order };
     } catch (error) {
       logServerError("Order status update failed", error, {
@@ -328,20 +464,75 @@ export const updateOrderStatus = createServerFn({ method: "POST" })
     }
   });
 
-export const retryCourierConsignment = createServerFn({ method: "POST" })
-  .validator((d: { authToken?: string; orderId: string }) => d)
+export const bulkUpdateOrderStatus = createServerFn({ method: "POST" })
+  .validator((data: unknown) => parseServerInput(bulkOrderStatusSchema, data))
   .handler(async ({ data }) => {
     try {
-      await assertTrustedRequestOrigin();
-      const admin = await assertAdmin(data.authToken);
-      await checkRateLimit(getRequestIdentity("courier-retry", admin.token), 60, 60_000);
+      const admin = await authorizeAdminRequest("order-status-bulk", data.authToken, 20, 60_000);
+      const orderIds = [...new Set(data.orderIds)];
+      const succeeded: string[] = [];
+      const failed: Array<{ id: string; reason: string }> = [];
+      let cursor = 0;
+
+      async function worker() {
+        while (cursor < orderIds.length) {
+          const index = cursor;
+          cursor += 1;
+          const id = orderIds[index];
+          try {
+            await updateOrderStatusTransaction(id, data.status, admin.id);
+            succeeded.push(id);
+          } catch (error) {
+            failed.push({
+              id,
+              reason: safeClientError(error, "Order status could not be updated."),
+            });
+          }
+        }
+      }
+
+      await Promise.all(Array.from({ length: Math.min(3, orderIds.length) }, () => worker()));
+      if (succeeded.length > 0) invalidateAdminSummaryCache();
+      return { success: true as const, succeeded, failed };
+    } catch (error) {
+      logServerError("Bulk order status update failed", error);
+      return {
+        success: false as const,
+        error: safeClientError(error, "Orders could not be updated."),
+      };
+    }
+  });
+
+export const retryCourierConsignment = createServerFn({ method: "POST" })
+  .validator((data: unknown) => parseServerInput(courierOrderSchema, data))
+  .handler(async ({ data }) => {
+    try {
+      const admin = await authorizeAdminRequest("courier-retry", data.authToken, 60, 60_000);
       const order = await createCourierOutsideTransaction(data.orderId, admin.id, true);
+      invalidateAdminSummaryCache(["admin-summary", "dashboard"]);
       return { success: true as const, order };
     } catch (error) {
       logServerError("Courier retry failed", error, { orderId: data.orderId });
       return {
         success: false as const,
         error: safeClientError(error, "Courier retry could not be completed."),
+      };
+    }
+  });
+
+export const reconcileCourierConsignment = createServerFn({ method: "POST" })
+  .validator((data: unknown) => parseServerInput(courierOrderSchema, data))
+  .handler(async ({ data }) => {
+    try {
+      const admin = await authorizeAdminRequest("courier-reconcile", data.authToken, 60, 60_000);
+      const order = await reconcileCourierOrder(data.orderId, admin.id);
+      invalidateAdminSummaryCache(["admin-summary", "dashboard"]);
+      return { success: true as const, order };
+    } catch (error) {
+      logServerError("Courier reconciliation failed", error, { orderId: data.orderId });
+      return {
+        success: false as const,
+        error: safeClientError(error, "Courier reconciliation could not be completed."),
       };
     }
   });

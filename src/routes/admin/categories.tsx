@@ -1,6 +1,13 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState, useRef } from "react";
-import { insforge } from "../../lib/insforge";
+import { useQueryClient, useQuery, useMutation, keepPreviousData } from "@tanstack/react-query";
+import { getSessionInsforge } from "../../lib/insforge";
+import { clientLogger } from "../../lib/logger";
+import {
+  deleteAdminResource,
+  parseAdminRows,
+  saveAdminCategory,
+} from "../../lib/admin-data.server";
 import { getErrorMessage } from "../../lib/utils";
 import {
   Plus,
@@ -15,16 +22,33 @@ import {
 } from "lucide-react";
 import { Pagination } from "../../components/ui/pagination";
 import { EmptyState } from "../../components/ui/EmptyState";
+import { ConfirmDeleteDialog } from "../../components/ui/ConfirmDeleteDialog";
 import { toast } from "sonner";
+import { sanitizeImageUrl } from "../../lib/imageUtils";
 import {
   IMAGE_UPLOAD_ACCEPT,
   optimizeImage,
   readSafeImageDimensions,
-  sanitizeImageUrl,
   validateImageUploadFile,
-} from "../../lib/imageUtils";
+} from "../../lib/imageUpload";
+import { useDebouncedValue } from "../../hooks/useDebouncedValue";
+import { adminResourceQueryOptions } from "../../lib/adminQueryOptions";
 
 export const Route = createFileRoute("/admin/categories")({
+  head: () => ({ meta: [{ title: "Categories | Store Admin" }] }),
+  validateSearch: (search: Record<string, unknown>) => ({
+    q: typeof search.q === "string" ? search.q : "",
+    page: Math.max(1, Math.floor(Number(search.page) || 1)),
+  }),
+  loaderDeps: ({ search }) => search,
+  loader: ({ context, deps }) =>
+    context.queryClient.ensureQueryData(
+      adminResourceQueryOptions("categories", {
+        q: deps.q,
+        page: deps.page,
+        pageSize: 15,
+      }),
+    ),
   component: AdminCategories,
 });
 
@@ -37,18 +61,23 @@ type Category = {
 };
 
 // ── PERFORMANCE: Global cache for admin categories ──
-let _cachedAdminCategoriesList: Category[] | null = null;
-
 function AdminCategories() {
-  const [categories, setCategories] = useState<Category[]>(_cachedAdminCategoriesList || []);
-  const [loading, setLoading] = useState(!_cachedAdminCategoriesList);
+  const queryClient = useQueryClient();
+  const search = Route.useSearch();
+  const navigate = useNavigate({ from: Route.fullPath });
   const [isModalOpen, setIsModalOpen] = useState(false);
 
   // Filtering States
-  const [searchQuery, setSearchQuery] = useState("");
+  const [searchDraft, setSearchDraft] = useState(search.q);
+  const debouncedSearch = useDebouncedValue(searchDraft, 300);
+
+  useEffect(() => {
+    if (debouncedSearch !== search.q) {
+      navigate({ search: (prev) => ({ ...prev, q: debouncedSearch, page: 1 }) });
+    }
+  }, [debouncedSearch, navigate, search.q]);
 
   // Pagination
-  const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 15;
 
   const [form, setForm] = useState<Category>({
@@ -60,43 +89,59 @@ function AdminCategories() {
   const [file, setFile] = useState<File | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [saving, setSaving] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<Category | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
-  useEffect(() => {
-    fetchCategories();
-  }, []);
+  const {
+    data: result,
+    isLoading,
+    isPlaceholderData,
+  } = useQuery({
+    ...adminResourceQueryOptions("categories", {
+      q: search.q,
+      page: search.page,
+      pageSize: itemsPerPage,
+    }),
+    placeholderData: keepPreviousData,
+  });
 
-  async function fetchCategories(isBackground = false) {
-    if (!isBackground && !_cachedAdminCategoriesList) setLoading(true);
-    try {
-      const { data, error } = await insforge.database
-        .from("categories")
-        .select("id,name,slug,image_url,is_active,created_at")
-        .order("created_at", { ascending: false });
-      if (error) throw error;
-      if (data) {
-        _cachedAdminCategoriesList = data;
-        setCategories(data);
-      }
-    } catch (err) {
-      console.error("Failed to fetch categories");
-    } finally {
-      if (!isBackground) setLoading(false);
-    }
-  }
+  const categories = result?.success ? parseAdminRows<Category>(result.rowsJson) : [];
+  const totalItems = result?.success ? result.total : 0;
 
-  async function handleDelete(id: string) {
-    if (!confirm("Are you sure you want to delete this category?")) return;
-    try {
-      const { error } = await insforge.database.from("categories").delete().eq("id", id);
-      if (error) throw error;
-      fetchCategories();
-    } catch (err) {
-      console.error("Category deletion failed");
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => deleteAdminResource({ data: { resource: "categories", id } }),
+    onSuccess: (res) => {
+      if (!res.success) throw new Error(res.error);
+      queryClient.invalidateQueries({ queryKey: ["admin", "categories"] });
+      toast.success("Category deleted.");
+      setPendingDelete(null);
+    },
+    onError: (err) => {
+      clientLogger.error("admin.category_delete_failed");
       toast.error(
         getErrorMessage(err, "Failed to delete category. It may have products linked to it."),
       );
-    }
+    },
+  });
+
+  async function handleDelete() {
+    if (!pendingDelete?.id || deleteMutation.isPending) return;
+    deleteMutation.mutate(pendingDelete.id);
   }
+
+  const saveMutation = useMutation({
+    mutationFn: (data: any) => saveAdminCategory({ data }),
+    onSuccess: (res, variables) => {
+      if (!res.success) throw new Error(res.error);
+      queryClient.invalidateQueries({ queryKey: ["admin", "categories"] });
+      toast.success(variables.id ? "Category updated." : "Category created.");
+      setIsModalOpen(false);
+    },
+    onError: (err) => {
+      clientLogger.error("admin.category_save_failed");
+      toast.error(getErrorMessage(err, "Failed to save category."));
+    },
+  });
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -118,17 +163,19 @@ function AdminCategories() {
         const optimizedFile = await optimizeImage(file);
         const fileExt = optimizedFile.name.split(".").pop()?.toLowerCase() || "webp";
         const fileName = `categories/category_${crypto.randomUUID()}.${fileExt}`;
-        const { data, error } = await insforge.storage
+        const sessionInsforge = await getSessionInsforge();
+        const { data, error } = await sessionInsforge.storage
           .from("uploads")
           .upload(fileName, optimizedFile);
         if (error) throw error;
         if (data) {
-          const publicUrl = insforge.storage.from("uploads").getPublicUrl(data.key).data?.publicUrl;
+          const publicUrl = sessionInsforge.storage.from("uploads").getPublicUrl(data.key)
+            .data?.publicUrl;
           finalImageUrl = sanitizeImageUrl(publicUrl) || "";
           if (!finalImageUrl) throw new Error("The uploaded image URL could not be read.");
         }
       } catch (err) {
-        console.error("Category upload failed");
+        clientLogger.error("admin.category_upload_failed");
         toast.error(getErrorMessage(err, "Image upload failed."));
         setSaving(false);
         return;
@@ -136,27 +183,13 @@ function AdminCategories() {
     }
 
     try {
-      const finalForm = { ...form, image_url: finalImageUrl };
-
-      let error;
-      if (finalForm.id) {
-        const res = await insforge.database
-          .from("categories")
-          .update(finalForm)
-          .eq("id", finalForm.id);
-        error = res.error;
-      } else {
-        const res = await insforge.database.from("categories").insert([finalForm]);
-        error = res.error;
-      }
-
-      if (error) throw error;
-
-      setIsModalOpen(false);
-      fetchCategories();
-    } catch (err) {
-      console.error("Category save failed");
-      toast.error(getErrorMessage(err, "Failed to save category."));
+      await saveMutation.mutateAsync({
+        id: form.id,
+        name: form.name,
+        slug: form.slug,
+        imageUrl: finalImageUrl,
+        isActive: form.is_active,
+      });
     } finally {
       setSaving(false);
     }
@@ -202,29 +235,38 @@ function AdminCategories() {
   }
 
   // Derived state for filtering
-  const filteredCategories = categories.filter(
-    (c) =>
-      c.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      c.slug.toLowerCase().includes(searchQuery.toLowerCase()),
-  );
+  const totalPages = Math.ceil(totalItems / itemsPerPage);
+  const paginatedCategories = categories;
 
-  // Pagination logic
-  const totalPages = Math.ceil(filteredCategories.length / itemsPerPage);
-  const paginatedCategories = filteredCategories.slice(
-    (currentPage - 1) * itemsPerPage,
-    currentPage * itemsPerPage,
-  );
-
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [searchQuery]);
-
-  if (loading) {
+  if (isLoading) {
     return (
-      <div className="flex h-[80vh] items-center justify-center">
-        <div className="flex flex-col items-center gap-4">
-          <Loader2 className="h-10 w-10 animate-spin text-gold" />
-          <p className="text-sm font-medium text-mute animate-pulse">Loading categories...</p>
+      <div className="max-w-7xl mx-auto">
+        <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-6 mb-8">
+          <div>
+            <div className="h-9 w-48 bg-slate-200 rounded-lg animate-pulse mb-2"></div>
+            <div className="h-5 w-64 bg-slate-100 rounded-lg animate-pulse"></div>
+          </div>
+          <div className="h-12 w-full md:w-44 bg-slate-200 rounded-xl animate-pulse"></div>
+        </div>
+        <div className="bg-white rounded-3xl shadow-sm border border-border/50 overflow-hidden mb-8">
+          <div className="p-4 sm:p-6 border-b border-border/50 bg-slate-50/50">
+            <div className="h-11 w-full max-w-md bg-slate-200 rounded-xl animate-pulse"></div>
+          </div>
+          <div className="divide-y divide-border/50">
+            {Array.from({ length: 5 }).map((_, i) => (
+              <div key={i} className="p-4 sm:p-6 flex items-center gap-4">
+                <div className="w-16 h-16 rounded-xl bg-slate-200 animate-pulse shrink-0"></div>
+                <div className="flex-1 space-y-2">
+                  <div className="h-5 w-1/3 bg-slate-200 rounded-lg animate-pulse"></div>
+                  <div className="h-4 w-1/4 bg-slate-100 rounded-lg animate-pulse"></div>
+                </div>
+                <div className="flex gap-2 shrink-0">
+                  <div className="h-11 w-11 bg-slate-200 rounded-lg animate-pulse"></div>
+                  <div className="h-11 w-11 bg-slate-200 rounded-lg animate-pulse"></div>
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       </div>
     );
@@ -254,8 +296,8 @@ function AdminCategories() {
             <input
               type="text"
               placeholder="Search categories by name or slug..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              value={searchDraft}
+              onChange={(e) => setSearchDraft(e.target.value)}
               className="min-h-11 w-full pl-10 pr-4 bg-white border border-border rounded-xl text-sm focus:outline-none focus:border-gold focus:ring-4 focus:ring-gold/10 transition-all shadow-sm max-w-md"
             />
           </div>
@@ -303,7 +345,7 @@ function AdminCategories() {
                     <Edit2 className="h-4 w-4" />
                   </button>
                   <button
-                    onClick={() => c.id && handleDelete(c.id)}
+                    onClick={() => c.id && setPendingDelete(c)}
                     className="grid h-11 w-11 place-items-center text-mute hover:text-red-500 transition-colors rounded-lg hover:bg-red-50"
                     aria-label={`Delete ${c.name}`}
                   >
@@ -367,7 +409,7 @@ function AdminCategories() {
                       <Edit2 className="h-4 w-4" />
                     </button>
                     <button
-                      onClick={() => c.id && handleDelete(c.id)}
+                      onClick={() => c.id && setPendingDelete(c)}
                       className="grid h-11 w-11 place-items-center text-mute hover:text-red-500 transition-colors rounded-lg hover:bg-red-50 opacity-0 group-hover:opacity-100 focus:opacity-100"
                       aria-label={`Delete ${c.name}`}
                     >
@@ -381,19 +423,19 @@ function AdminCategories() {
         </div>
 
         {/* Empty State */}
-        {filteredCategories.length === 0 ? (
+        {totalItems === 0 ? (
           <EmptyState
             icon={LayoutGrid}
             title="No categories found"
             description={
-              searchQuery
+              searchDraft
                 ? "We couldn't find any categories matching your search. Try adjusting your query."
                 : "You haven't added any categories yet. Create your first category to start organizing!"
             }
             action={
-              searchQuery ? (
+              searchDraft ? (
                 <button
-                  onClick={() => setSearchQuery("")}
+                  onClick={() => setSearchDraft("")}
                   className="text-gold font-medium hover:text-cocoa transition-colors"
                 >
                   Clear search
@@ -409,13 +451,15 @@ function AdminCategories() {
             }
           />
         ) : (
-          <Pagination
-            currentPage={currentPage}
-            totalPages={totalPages}
-            totalItems={filteredCategories.length}
-            itemsPerPage={itemsPerPage}
-            onPageChange={setCurrentPage}
-          />
+          <div className={isPlaceholderData ? "opacity-50 pointer-events-none" : ""}>
+            <Pagination
+              currentPage={search.page}
+              totalPages={totalPages}
+              totalItems={totalItems}
+              itemsPerPage={itemsPerPage}
+              onPageChange={(p) => navigate({ search: (prev) => ({ ...prev, page: p }) })}
+            />
+          </div>
         )}
       </div>
 
@@ -568,6 +612,14 @@ function AdminCategories() {
           </div>
         </div>
       )}
+      <ConfirmDeleteDialog
+        open={Boolean(pendingDelete)}
+        title="Delete category?"
+        description={`This will permanently remove ${pendingDelete?.name || "this category"}. Categories linked to products may not be removable.`}
+        pending={deleteMutation.isPending}
+        onOpenChange={(open) => !open && setPendingDelete(null)}
+        onConfirm={handleDelete}
+      />
     </div>
   );
 }

@@ -1,90 +1,45 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
-import { insforge } from "../../lib/insforge";
+import { useQueryClient, useQuery } from "@tanstack/react-query";
+import { clientLogger } from "../../lib/logger";
+import { adminRecoveryQueryOptions } from "../../lib/adminQueryOptions";
 import { Loader2, TrendingUp, DollarSign, ShoppingCart, Percent, AlertCircle } from "lucide-react";
 
 export const Route = createFileRoute("/admin/recovery-analysis")({
+  head: () => ({ meta: [{ title: "Recovery Analysis | Store Admin" }] }),
+  loader: ({ context }) => context.queryClient.ensureQueryData(adminRecoveryQueryOptions()),
   component: AdminRecoveryAnalysis,
 });
 
 // ── PERFORMANCE: Global cache for admin recovery analysis ──
-let _cachedAdminRecoveryStats: {
-  totalIncomplete: number;
-  totalRecovered: number;
-  recoveredRevenue: number;
-  lostRevenue: number;
-} | null = null;
-
 function AdminRecoveryAnalysis() {
-  const [loading, setLoading] = useState(!_cachedAdminRecoveryStats);
-  const [stats, setStats] = useState(
-    _cachedAdminRecoveryStats || {
-      totalIncomplete: 0,
-      totalRecovered: 0,
-      recoveredRevenue: 0,
-      lostRevenue: 0,
-    },
-  );
+  const queryClient = useQueryClient();
+  
+  const { data: result, isLoading } = useQuery(adminRecoveryQueryOptions());
 
-  useEffect(() => {
-    fetchStats();
+  const stats = result?.success ? result.stats : {
+    totalIncomplete: 0,
+    totalRecovered: 0,
+    recoveredRevenue: 0,
+    lostRevenue: 0,
+  };
 
-    const interval = setInterval(() => {
-      if (!document.hidden) {
-        fetchStats(true);
-      }
-    }, 30000);
-
-    return () => clearInterval(interval);
-  }, []);
-
-  async function fetchStats(isBackground = false) {
-    if (!isBackground && !_cachedAdminRecoveryStats) setLoading(true);
-    try {
-      const { data, error } = await insforge.database
-        .from("incomplete_orders")
-        .select("status,cart_total");
-      if (error) throw error;
-
-      if (data) {
-        let totalInc = 0;
-        let totalRec = 0;
-        let recRev = 0;
-        let lostRev = 0;
-
-        data.forEach((order) => {
-          const val = Number(order.cart_total) || 0;
-          if (order.status === "recovered") {
-            totalRec++;
-            recRev += val;
-          } else {
-            totalInc++;
-            lostRev += val;
-          }
-        });
-
-        const newStats = {
-          totalIncomplete: totalInc + totalRec,
-          totalRecovered: totalRec,
-          recoveredRevenue: recRev,
-          lostRevenue: lostRev,
-        };
-        _cachedAdminRecoveryStats = newStats;
-        setStats(newStats);
-      }
-    } catch (err) {
-      console.error("Failed to fetch recovery statistics");
-    } finally {
-      if (!isBackground) setLoading(false);
-    }
-  }
-
-  if (loading) {
+  if (isLoading) {
     return (
-      <div className="flex h-[80vh] items-center justify-center">
-        <div className="flex flex-col items-center gap-4">
-          <Loader2 className="h-10 w-10 animate-spin text-gold" />
-          <p className="text-sm font-medium text-mute animate-pulse">Analyzing recovery data...</p>
+      <div className="max-w-7xl mx-auto">
+        <div className="mb-8">
+          <div className="h-9 w-48 bg-slate-200 rounded-lg animate-pulse mb-2"></div>
+          <div className="h-5 w-64 bg-slate-100 rounded-lg animate-pulse"></div>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
+          {Array.from({ length: 4 }).map((_, i) => (
+            <div key={i} className="bg-white p-6 rounded-3xl shadow-sm border border-border/50">
+              <div className="flex items-center gap-4 mb-4">
+                <div className="h-12 w-12 rounded-2xl bg-slate-200 animate-pulse"></div>
+                <div className="h-4 w-24 bg-slate-100 rounded animate-pulse"></div>
+              </div>
+              <div className="h-8 w-16 bg-slate-200 rounded animate-pulse"></div>
+            </div>
+          ))}
         </div>
       </div>
     );
